@@ -40,6 +40,21 @@ class MimeDir extends Parser
     protected $input;
 
     /**
+     * The tokenizing regex of readProperty(), by OPTION_FORGIVING: built
+     * once, so that PCRE finds it in its cache by the same string.
+     *
+     * @var array<int, string>
+     */
+    private static array $tokenRegex = [];
+
+    /**
+     * The characters of a property name, as the tokenizing regex reads them
+     * case-insensitively.
+     */
+    private const NAME_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-.';
+    private const FORGIVING_NAME_CHARS = self::NAME_CHARS.'_/';
+
+    /**
      * Root component.
      */
     protected ?Document $root = null;
@@ -403,7 +418,32 @@ class MimeDir extends Parser
      */
     protected function readProperty(string $line)
     {
-        if ($this->options & self::OPTION_FORGIVING) {
+        $forgiving = $this->options & self::OPTION_FORGIVING;
+
+        // Most lines have no parameter (UID:..., SUMMARY:...): the name runs
+        // up to the first colon. The tokenizing regex reads them the same
+        // way, the value being everything after that colon, as no line holds
+        // a line feed.
+        $nameLength = strspn($line, $forgiving ? self::FORGIVING_NAME_CHARS : self::NAME_CHARS);
+        if (0 < $nameLength && ':' === ($line[$nameLength] ?? '') && !str_contains($line, "\n")) {
+            $property = [
+                'name' => strtoupper(\substr($line, 0, $nameLength)),
+                'parameters' => [],
+                'value' => \substr($line, $nameLength + 1),
+            ];
+        } else {
+            $property = $this->tokenizeProperty($line, self::$tokenRegex[$forgiving] ??= self::buildTokenRegex($forgiving));
+        }
+
+        return $this->createPropertyFromTokens($line, $property);
+    }
+
+    /**
+     * The regex that reads the tokens of a line, see readTokens().
+     */
+    private static function buildTokenRegex(int $forgiving): string
+    {
+        if ($forgiving) {
             $propNameToken = 'A-Z0-9\-\._\\/';
         } else {
             $propNameToken = 'A-Z0-9\-\.';
@@ -426,6 +466,19 @@ class MimeDir extends Parser
             ) (?=[;:,])
             /xi";
 
+        return $regex;
+    }
+
+    /**
+     * Reads the name, parameters and value of a line with the tokenizing
+     * regex.
+     *
+     * @return array{name: ?string, parameters: array<string, mixed>, value: ?string}
+     *
+     * @throws ParseException
+     */
+    private function tokenizeProperty(string $line, string $regex): array
+    {
         $property = [
             'name' => null,
             'parameters' => [],
@@ -515,6 +568,20 @@ class MimeDir extends Parser
             // @codeCoverageIgnoreEnd
         }
 
+        return $property;
+    }
+
+    /**
+     * Creates the property of a line from its name, parameters and value.
+     *
+     * @param array{name: ?string, parameters: array<string, mixed>, value: ?string} $property
+     *
+     * @return Property|false
+     *
+     * @throws ParseException|InvalidDataException
+     */
+    private function createPropertyFromTokens(string $line, array $property)
+    {
         $property['value'] ??= '';
         if (!isset($property['name']) || 0 === strlen($property['name'])) {
             if ($this->options & self::OPTION_IGNORE_INVALID_LINES) {
