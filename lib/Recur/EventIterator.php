@@ -458,10 +458,17 @@ class EventIterator implements \Iterator
         );
         // @codeCoverageIgnoreEnd
 
+        // Each property is looked up once: a magic read selects among all
+        // the children, and this runs for every instance. setInstanceDate()
+        // and the unset of VALUE change these objects, they do not replace
+        // them.
+        $dtStartProp = $event->DTSTART;
+        $dtEndProp = $event->DTEND;
+
         // A timed start with a DATE end: the end below is floating when the
         // start, as written, is. That depends on the text of the start, so
         // both are written as they always were.
-        if (isset($event->DTEND) && $event->DTSTART->hasTime() && !$event->DTEND->hasTime()) {
+        if (null !== $dtEndProp && $dtStartProp->hasTime() && !$dtEndProp->hasTime()) {
             $inUtc = false;
         }
 
@@ -469,25 +476,25 @@ class EventIterator implements \Iterator
         // time zone: an RDATE instance keeps the time zone of its RDATE, a
         // TZID or UTC, which must not be written as floating time.
         $dtStart = $this->getDtStart();
-        if ($event->DTSTART->hasTime() && $event->DTSTART->isFloating()) {
+        if ($dtStartProp->hasTime() && $dtStartProp->isFloating()) {
             $dtStart = $dtStart->setTimezone($this->timeZone);
         }
-        $this->setInstanceDate($event->DTSTART, $dtStart, $event->DTSTART->isFloating(), $inUtc);
-        if (isset($event->DTEND)) {
+        $this->setInstanceDate($dtStartProp, $dtStart, $dtStartProp->isFloating(), $inUtc);
+        if (null !== $dtEndProp) {
             $dtEnd = $this->getDtEnd();
-            $floating = $event->DTEND->isFloating();
+            $floating = $dtEndProp->isFloating();
             // The end of an instance with a time has a time, even if the
             // master has a DATE in DTEND: a date would truncate it.
-            if ($event->DTSTART->hasTime() && !$event->DTEND->hasTime()) {
-                unset($event->DTEND['VALUE']);
-                $floating = $event->DTSTART->isFloating();
+            if ($dtStartProp->hasTime() && !$dtEndProp->hasTime()) {
+                unset($dtEndProp['VALUE']);
+                $floating = $dtStartProp->isFloating();
             }
-            if ($event->DTEND->hasTime() && $floating) {
+            if ($dtEndProp->hasTime() && $floating) {
                 $dtEnd = $dtEnd->setTimezone($this->timeZone);
             }
-            $this->setInstanceDate($event->DTEND, self::notAfterYear9999($dtEnd), $floating, $inUtc);
+            $this->setInstanceDate($dtEndProp, self::notAfterYear9999($dtEnd), $floating, $inUtc);
         }
-        $recurid = clone $event->DTSTART;
+        $recurid = clone $dtStartProp;
         $recurid->name = 'RECURRENCE-ID';
         $event->add($recurid);
 
