@@ -410,13 +410,16 @@ class VCalendar extends VObject\Document
      */
     private static function withoutInvertedEnd(VEvent $event): VEvent
     {
-        if ($event->DTEND instanceof Property\ICalendar\DateTime && $event->DTSTART instanceof Property\ICalendar\DateTime
-            && self::endsBeforeItStarts($event->DTSTART, $event->DTEND)) {
-            $end = clone $event->DTSTART;
+        // Each property is looked up once: this runs for every instance.
+        $dtEnd = $event->DTEND;
+        $dtStart = $event->DTSTART;
+        if ($dtEnd instanceof Property\ICalendar\DateTime && $dtStart instanceof Property\ICalendar\DateTime
+            && self::endsBeforeItStarts($dtStart, $dtEnd)) {
+            $end = clone $dtStart;
             $end->name = 'DTEND';
             unset($event->DTEND);
             $event->add($end);
-        } elseif ($event->DURATION instanceof Property\ICalendar\Duration && 1 === $event->DURATION->getDateInterval()->invert) {
+        } elseif (($duration = $event->DURATION) instanceof Property\ICalendar\Duration && 1 === $duration->getDateInterval()->invert) {
             $event->DURATION = 'PT0S';
         }
 
