@@ -33,11 +33,34 @@ class MimeDir extends Parser
     public const TOKEN_PARAMVALUE = 4;
 
     /**
-     * The input stream.
+     * The input stream. Null when the input was given as a string.
      *
-     * @var resource
+     * @var resource|null
      */
     protected $input;
+
+    /**
+     * The input when it was given as a string, read from $position without
+     * a stream: a string is what nearly every caller passes.
+     */
+    private ?string $data = null;
+
+    /**
+     * The offset in $data of the next physical line.
+     */
+    private int $position = 0;
+
+    /**
+     * The current line, unfolded, and the offsets in it where a continuation
+     * line starts: the raw line is only rebuilt from them for a
+     * quoted-printable value, see getRawLine().
+     */
+    private string $unfoldedLine = '';
+
+    /**
+     * @var list<int>
+     */
+    private array $folds = [];
 
     /**
      * The tokenizing regex of readProperty(), by OPTION_FORGIVING: built
@@ -100,7 +123,7 @@ class MimeDir extends Parser
             $this->setInput($input);
         }
 
-        if (!\is_resource($this->input)) {
+        if (null === $this->data && !\is_resource($this->input)) {
             // Null was passed as input, but there was no existing input buffer
             // There is nothing to parse.
             throw new ParseException('No input provided to parse');
@@ -147,12 +170,12 @@ class MimeDir extends Parser
         $this->startLine = 0;
 
         if (is_string($input)) {
-            // Converting to a stream.
-            $stream = fopen('php://temp', 'r+');
-            fwrite($stream, $input);
-            rewind($stream);
-            $this->input = $stream;
+            // Read in place, see readLine().
+            $this->data = $input;
+            $this->position = 0;
+            $this->input = null;
         } elseif (is_resource($input)) {
+            $this->data = null;
             $this->input = $input;
         } else {
             throw new \InvalidArgumentException('This parser can only read from strings or streams.');
@@ -235,9 +258,13 @@ class MimeDir extends Parser
             // VERSION comes first, as nearly always.
             return;
         }
-        $position = ftell($this->input);
-        if (false === $position || !stream_get_meta_data($this->input)['seekable']) {
-            return;
+        if (null !== $this->data) {
+            $position = $this->position;
+        } else {
+            $position = ftell($this->input);
+            if (false === $position || !stream_get_meta_data($this->input)['seekable']) {
+                return;
+            }
         }
 
         // A VERSION inside a nested component is not the version of the card.
@@ -260,7 +287,11 @@ class MimeDir extends Parser
                 break;
             }
         }
-        fseek($this->input, $position);
+        if (null !== $this->data) {
+            $this->position = $position;
+        } else {
+            fseek($this->input, $position);
+        }
     }
 
     /**
@@ -271,7 +302,7 @@ class MimeDir extends Parser
      */
     private function readUnfoldedLines(string $line): \Generator
     {
-        while (false !== ($next = fgets($this->input))) {
+        while (false !== ($next = $this->readPhysicalLine())) {
             $next = rtrim($next, "\r\n");
             if ('' !== $next && (' ' === $next[0] || "\t" === $next[0])) {
                 $line .= substr($next, 1);
@@ -281,6 +312,27 @@ class MimeDir extends Parser
             $line = $next;
         }
         yield $line;
+    }
+
+    /**
+     * Reads the next physical line as fgets() does: with its line feed, or
+     * false at the end of the input.
+     */
+    private function readPhysicalLine(): string|false
+    {
+        if (null === $this->data) {
+            return fgets($this->input);
+        }
+        $length = \strlen($this->data);
+        if ($this->position >= $length) {
+            return false;
+        }
+        $end = strpos($this->data, "\n", $this->position);
+        $end = false === $end ? $length : $end + 1;
+        $line = substr($this->data, $this->position, $end - $this->position);
+        $this->position = $end;
+
+        return $line;
     }
 
     /**
@@ -352,7 +404,10 @@ class MimeDir extends Parser
     protected int $startLine = 0;
 
     /**
-     * Contains a 'raw' representation of the current line.
+     * Contains a 'raw' representation of the current line: the continuation
+     * lines are kept, after a line feed and a space.
+     *
+     * Only filled by getRawLine(), as only a quoted-printable value needs it.
      */
     protected string $rawLine;
 
@@ -365,48 +420,134 @@ class MimeDir extends Parser
      */
     protected function readLine(): ?string
     {
+        if (null !== $this->data) {
+            return $this->readStringLine();
+        }
         if (!\is_null($this->lineBuffer)) {
-            $rawLine = $this->lineBuffer;
+            $line = $this->lineBuffer;
             $this->lineBuffer = null;
         } else {
             do {
                 $eof = \feof($this->input);
 
-                $rawLine = \fgets($this->input);
+                $line = \fgets($this->input);
 
-                if ($eof || (\feof($this->input) && false === $rawLine)) {
+                if ($eof || (\feof($this->input) && false === $line)) {
                     throw new EofException('End of document reached prematurely');
                 }
-                if (false === $rawLine) {
+                if (false === $line) {
                     throw new ParseException('Error reading from input stream');
                 }
-                $rawLine = \rtrim($rawLine, "\r\n");
-            } while ('' === $rawLine); // Skipping empty lines
+                $line = \rtrim($line, "\r\n");
+            } while ('' === $line); // Skipping empty lines
             ++$this->lineIndex;
         }
-        $line = $rawLine;
 
         $this->startLine = $this->lineIndex;
+        $folds = [];
 
         // Looking ahead for folded lines.
         while (true) {
-            $nextLine = \rtrim(\fgets($this->input), "\r\n");
+            $nextLine = \rtrim((string) \fgets($this->input), "\r\n");
             ++$this->lineIndex;
             if ('' === $nextLine) {
                 break;
             }
             if ("\t" === $nextLine[0] || ' ' === $nextLine[0]) {
-                $curLine = \substr($nextLine, 1);
-                $line .= $curLine;
-                $rawLine .= "\n ".$curLine;
+                $folds[] = \strlen($line);
+                $line .= \substr($nextLine, 1);
             } else {
                 $this->lineBuffer = $nextLine;
                 break;
             }
         }
-        $this->rawLine = $rawLine;
+        $this->unfoldedLine = $line;
+        $this->folds = $folds;
 
         return $line;
+    }
+
+    /**
+     * readLine() for a string input: the same lines, read with strpos() from
+     * $position instead of a stream.
+     *
+     * @throws EofException
+     */
+    private function readStringLine(): string
+    {
+        $data = (string) $this->data;
+        $length = \strlen($data);
+        $position = $this->position;
+
+        if (!\is_null($this->lineBuffer)) {
+            $line = $this->lineBuffer;
+            $this->lineBuffer = null;
+        } else {
+            do {
+                if ($position >= $length) {
+                    $this->position = $position;
+                    throw new EofException('End of document reached prematurely');
+                }
+                $end = \strpos($data, "\n", $position);
+                if (false === $end) {
+                    $end = $length;
+                }
+                // The line has no line feed: only carriage returns are left
+                // to remove.
+                $line = \rtrim(\substr($data, $position, $end - $position), "\r");
+                $position = $end + 1;
+            } while ('' === $line); // Skipping empty lines
+            ++$this->lineIndex;
+        }
+
+        $this->startLine = $this->lineIndex;
+        $folds = [];
+
+        // Looking ahead for folded lines.
+        while (true) {
+            ++$this->lineIndex;
+            if ($position >= $length) {
+                break;
+            }
+            $end = \strpos($data, "\n", $position);
+            if (false === $end) {
+                $end = $length;
+            }
+            $first = $data[$position];
+            if ("\t" === $first || ' ' === $first) {
+                $folds[] = \strlen($line);
+                $line .= \rtrim(\substr($data, $position + 1, $end - $position - 1), "\r");
+                $position = $end + 1;
+                continue;
+            }
+            $nextLine = \rtrim(\substr($data, $position, $end - $position), "\r");
+            $position = $end + 1;
+            if ('' !== $nextLine) {
+                $this->lineBuffer = $nextLine;
+            }
+            break;
+        }
+        $this->position = $position;
+        $this->unfoldedLine = $line;
+        $this->folds = $folds;
+
+        return $line;
+    }
+
+    /**
+     * Returns the current line with its continuation lines kept, each after
+     * a line feed and a space, and stores it in $rawLine.
+     */
+    protected function getRawLine(): string
+    {
+        $rawLine = '';
+        $previous = 0;
+        foreach ($this->folds as $fold) {
+            $rawLine .= \substr($this->unfoldedLine, $previous, $fold - $previous)."\n ";
+            $previous = $fold;
+        }
+
+        return $this->rawLine = $rawLine.\substr($this->unfoldedLine, $previous);
     }
 
     /**
@@ -899,7 +1040,7 @@ class MimeDir extends Parser
             (.*)$
         /xs';
 
-        if (!preg_match($regex, $this->rawLine, $matches)) {
+        if (!preg_match($regex, $this->getRawLine(), $matches)) {
             throw new ParseException('Invalid Mimedir file. Line starting at '.$this->startLine.': could not read the quoted-printable value');
         }
 
@@ -916,7 +1057,7 @@ class MimeDir extends Parser
                 // Reading the line
                 $this->readLine();
                 // Grabbing the raw form
-                $value .= "\n".$this->rawLine;
+                $value .= "\n".$this->getRawLine();
             }
         }
 
