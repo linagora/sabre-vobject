@@ -62,4 +62,19 @@ class UtcOffsetTest extends TestCase
             self::assertSame($offset, $reread->TZOFFSETTO->getValue());
         }
     }
+
+    public function testTrailingNewlineIsInvalidAndKept(): void
+    {
+        $vcal = new VCalendar();
+        $vtz = $vcal->add('VTIMEZONE', ['TZID' => 'X']);
+        $prop = $vtz->add('TZOFFSETFROM', "+0100\n");
+
+        $levels = array_column($prop->validate(), 'level');
+        self::assertContains(3, $levels, 'a value with a trailing newline is not a UTC-OFFSET');
+
+        self::assertSame(["+0100\n"], $prop->getJsonValue());
+
+        $prop->setJsonValue(["+01:00\n"]);
+        self::assertSame("+01:00\n", $prop->getValue());
+    }
 }
