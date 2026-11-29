@@ -1042,6 +1042,8 @@ This release supports PHP 8.2 and up.
 * A CANCEL never carries a lower SEQUENCE than the stored one, and an absent SEQUENCE is read as 0
 * `FloatValue` is written with the fewest plain digits, with no exponent; an infinite value is written `1e999`
 * Parsing is faster: TZID lookups, DATE-TIME parsing in time zones with repeated hours, and the reading of properties and parameter values are cheaper
+* DATE-TIME validation, jCal export, `expand()` and the conversion of vCards with many anniversaries or KIND lines are faster
+* Documents with many custom VTIMEZONEs or many duplicated TZIDs are expanded much faster (#241); the VTIMEZONE lookup is refreshed when a VTIMEZONE or its TZID changes
 
 ### Fixed
 * YEARLY RRULE with BYMONTH when DTSTART is in another month starts at the first valid date
@@ -1052,6 +1054,7 @@ This release supports PHP 8.2 and up.
 * iTIP: a CANCEL of an override without master marks it STATUS:CANCELLED instead of leaving no VEVENT (#121); a REPLY to a series with no instances no longer fails (#190)
 * iTIP: an EXDATE in another time zone declines the right instance; an empty PARTSTAT reads as NEEDS-ACTION; `DTSTART` of a wrong type is rejected
 * iTIP: a DATE EXDATE on a DATE-TIME series no longer sends a DECLINED REPLY for an instance that does not exist
+* iTIP: a DATE-TIME EXDATE on an all-day series declines the matching DATE instance, and no instance that does not exist
 * Recurrence: no extra monthly occurrence at an UNTIL on a skipped day; instances at a repeated local time use their first occurrence (RFC 5545 3.3.5)
 * Recurrence: instance ends keep their exact duration across DST changes; an end before the start is taken as the start; overrides use their own DURATION and drop their recurrence properties
 * Recurrence: RDATE instances are yielded in chronological order, resolved in their own time zone, accept PERIOD values, and are all-day for an all-day event (#144)
@@ -1061,25 +1064,35 @@ This release supports PHP 8.2 and up.
 * Recurrence: BYDAY, BYWEEKNO (negative values, WKST), BYYEARDAY, BYSETPOS and BYMONTH rules in YEARLY, MONTHLY, WEEKLY and DAILY frequencies give the dates the RFC prescribes (#62, #129, #130)
 * Recurrence: invalid RRULEs (no FREQ, lists in single-valued parts, huge INTERVAL, UNTIL as a duration, non-numeric BY* values) throw `InvalidDataException` or end instead of hanging or raising PHP errors
 * Recurrence: COUNT with UNTIL stops at the first of them; no instance after year 9999, and an instance ending past 9999 is clamped (so `expand()` does not fail)
+* Recurrence: BYHOUR keeps the minutes of DTSTART across a 30-minute DST change (Australia/Lord_Howe)
 * Dates and time zones: nonexistent dates, hour 24, empty or overflowing values and a DATE-TIME holding a duration throw `InvalidDataException`; a TZID on a DATE value no longer changes the reference zone
 * Time zones: `GMT+hhmm` and `+hh:mm` TZIDs resolve correctly; an unknown TZID follows the rules of its VTIMEZONE; offsets with seconds are supported; a non-numeric X-MICROSOFT-CDO-TZID is not read as a CDO id (#155)
+* Time zones: a custom VTIMEZONE whose observances start in years 0024-0069 is no longer read as 2024-2069; a known TZID name (Windows, Exchange, Lotus, IANA) follows a VTIMEZONE that contradicts its zone
 * A cloned document is the root of its own nodes
+* A property named like a component (`VFREEBUSY:x`, `VEVENT:x`) is no longer taken for one: free-busy keeps the busy time of the real components, and the Broker is not confused by it
 * Free-busy: overrides, RDATE-only events and recurring AVAILABLE are counted; STATUS and TRANSP are read per instance (#125); malformed VFREEBUSY, empty or inverted intervals and AVAILABLE without DTSTART, DTEND or DURATION are ignored (#77)
+* Free-busy: a VAVAILABILITY or AVAILABLE line of the wrong kind no longer makes every free-busy query of its owner fail
 * VALARM: `isInTimeRange()` is bounded by the range, not by REPEAT; an alarm with no anchor throws `InvalidDataException`; `validate()` refuses a relative TRIGGER with nothing to relate to
 * VALARM: a TRIGGER related to an end that is before the start is taken at the start, so reminders of such events are found in the same calendar-query windows as their instances
+* VALARM: a `RELATED=END` trigger of an all-day event without end is anchored a day after its start, so calendar-query time ranges no longer match it a day early
 * VEVENT, VTODO and VJOURNAL `isInTimeRange()` ignore DTSTART, DUE or DTEND values that are not dates
 * Parser: quoted-printable is decoded once, a bare CR is dropped from TEXT and parameter values, a line `0` is no longer lost, and a vCard is read the same way wherever VERSION is (#140, #147, #154, #156)
 * Parser: properties named BEGIN or END, nested VCALENDAR/VCARD and a multi-valued VALUE parameter are rejected; nameless parameters are resolved before the property is created
 * Text: N and ADR components are read back as lists; the groups `0` and empty are kept; `"\,"` is unescaped in URL values (#69); an empty name is rejected
+* Time: a TIME with a dash after the hour (`10-`) or a lone `-` is now invalid
 * jCal/jCard: malformed shapes, invalid names, line breaks, empty lists, a lone null, booleans for non-BOOLEAN values, non-finite numbers and values a property cannot hold are refused with a `ParseException` (#34, #91, #136, #151, #192)
 * jCal/jCard: a BOOLEAN given as a string keeps its meaning (#185); an UNKNOWN value round-trips; a parameter named GROUP, an empty group and sub-components of a vCard no longer break the export (#137)
+* jCal/jCard: a null group is refused; a null inside a value list is read as an empty value, so the round trip is stable; a date-and-or-time property with several values is refused; a URI property with a structured name (such as GENDER) is exported as one value that can be read back
 * jCal: a UTC `Z` is decided per value, an unresolved TZID is exported without `Z`, an RRULE UNTIL that is a DATE stays a DATE, and VALUE is not added for the default type
 * Validation: repaired property names are checked before the property is validated (#139); duplicated required properties are not repaired by a copy; an empty UID, invalid DUE, DURATION, TRIGGER, RRULE, UTC-OFFSET, PERIOD, FLOAT, TIMESTAMP and non-UTF-8 parameter values, and every control character are reported (#153)
 * Validation: an RRULE removed for lacking FREQ no longer makes a PUT fail for its other problems (#193)
+* Validation: a property name repaired into a non-text property no longer keeps a line break in its value
 * vCard conversion: a missing VERSION is repaired first, duplicated VERSION lines are checked (#145), `getValue()` of a single list is a string (#146), and a BINARY value that is not base64 is no longer erased
 * vCard 3.0 / 4.0 conversion: malformed `data:` URIs, unknown VALUE on PHOTO/LOGO/SOUND, ITEMn groups, `1604` omit-year dates, `\n` in X-ADDRESSBOOKSERVER-MEMBER and repeated anniversary or kind extensions are handled without loss (#148, #157, #186, #187, #195, #196, #197)
 * vCard 3.0 conversion: a `data:` URI without a media type stays a URI instead of becoming a BINARY that loses its `text/plain` type on the way back (#205)
+* vCard 3.0 conversion: a property preferred twice (`PREF=1;TYPE=PREF`) stays preferred once through a round trip; a native ANNIVERSARY is no longer replaced by its X-ANNIVERSARY twin; a yearless date with its own X-APPLE-OMIT-YEAR gets it once
 * vCard 4.0 conversion: a native ANNIVERSARY of another type (for instance a URI) becomes a date or a text (#206)
+* vCard 4.0 conversion: a text anniversary loses X-APPLE-OMIT-YEAR; the labelled anniversary is compared without its omitted year; a vCard 3 `--MM-DD` date is written `--MMDD`
 * vCard dates and times: extended-format `HH:MM`, TIMESTAMP, and values with a missing field are read and written correctly (#131, #132, #194)
 * A vCard 2.1 with N or ADR lists serializes without "Array to string" (#141)
 
@@ -1090,3 +1103,7 @@ This release supports PHP 8.2 and up.
 * jCal/jCard names and values can no longer inject properties or break the stored object with CR/LF or other separators
 * Parsing and serializing no longer exhaust memory or CPU on crafted input: parameter tokens are read one at a time, parameter value lists serialize in linear time, and RRULE scans stop after a 400-year cycle
 * A VALARM with a huge REPEAT and an RRULE with a huge INTERVAL or a SECONDLY AVAILABLE no longer stall time-range and free-busy requests
+* Free-busy queries no longer take minutes on many periods: they are merged in one sorted sweep (#240)
+* Objects with very many distinct property names, duplicated properties or components, or lines producing validation messages no longer take quadratic time in `children()`, `validate()` and `serialize()` (GHSA-8v65-xfmf-c3gh, GHSA-jp8w-jw4j-9c9c, GHSA-pprh-h9rw-g24w)
+* An RRULE with many repeated BYDAY, BYMONTHDAY, BYYEARDAY, BYWEEKNO, BYHOUR, BYMONTH or BYSETPOS values no longer takes minutes to expand (GHSA-m9jg-px86-5x7m)
+* iTIP processing of events with many overrides and EXDATE lines is no longer quadratic
