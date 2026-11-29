@@ -221,6 +221,7 @@ class EventIterator implements \Iterator
                     $rdateValues
                 );
             }
+            $this->indexPeriodDurations();
             $this->recurIterator = new RDateIterator(
                 $rdateValues,
                 $this->startDate
@@ -300,17 +301,98 @@ class EventIterator implements \Iterator
             }
             $starts = [];
             foreach ($rdate->getParts() as $period) {
-                $start = DateTimeParser::parse(explode('/', (string) $period)[0], $timeZone);
+                $parts = explode('/', (string) $period, 2);
+                $start = DateTimeParser::parse($parts[0], $timeZone);
                 if (!$start instanceof \DateTimeInterface) {
                     throw new InvalidDataException('RDATE periods must start with a date-time, got: '.$period);
                 }
                 $starts[] = $start;
+                $end = self::periodEnd($start, $parts[1] ?? '', $timeZone);
+                if (null !== $end) {
+                    $this->periods[] = [$start, $end];
+                }
             }
 
             return $starts;
         }
 
         throw new InvalidDataException('RDATE values must be dates, date-times or periods');
+    }
+
+    /**
+     * The end of a period starting at $start: its explicit end, or $start
+     * plus its duration (RFC 5545 section 3.3.9). Null when it has neither,
+     * the instance then lasting as long as the master, as before PERIOD
+     * values were read.
+     */
+    private static function periodEnd(\DateTimeInterface $start, string $end, \DateTimeZone $timeZone): ?\DateTimeInterface
+    {
+        if ('' === $end) {
+            return null;
+        }
+        try {
+            $end = DateTimeParser::parse($end, $timeZone);
+        } catch (InvalidDataException) {
+            return null;
+        }
+
+        return $end instanceof \DateInterval ? \DateTimeImmutable::createFromInterface($start)->add($end) : $end;
+    }
+
+    /**
+     * Indexes the duration of each RDATE period by the timestamp of its
+     * start, as next() yields it, see getDtEnd().
+     *
+     * The duration of an all-day instance is a number of whole days, those
+     * the period covers, at least one.
+     */
+    private function indexPeriodDurations(): void
+    {
+        foreach ($this->periods as [$start, $end]) {
+            if ($this->allDay) {
+                $first = new \DateTimeImmutable($start->format('Y-m-d'), new \DateTimeZone('UTC'));
+                $last = new \DateTimeImmutable($end->format('Y-m-d'), new \DateTimeZone('UTC'));
+                if ($end->format('His') > '000000') {
+                    // The period ends during that day: the day is covered.
+                    $last = $last->modify('+1 day');
+                }
+                $duration = max(86400, $last->getTimestamp() - $first->getTimestamp());
+                $stamp = (new \DateTimeImmutable($start->format('Y-m-d'), $this->startDate->getTimezone()))->getTimestamp();
+            } else {
+                // An end before the start is taken as the start, as for
+                // the master.
+                $duration = max(0, $end->getTimestamp() - $start->getTimestamp());
+                $stamp = $start->getTimestamp();
+            }
+            // Two periods with the same start are one instance: it lasts
+            // as long as the longer one.
+            $this->periodDurations[$stamp] = max($duration, $this->periodDurations[$stamp] ?? 0);
+        }
+        $this->periods = [];
+    }
+
+    /**
+     * Returns the duration of the current instance from the master, in
+     * seconds: the duration of its RDATE period when it starts one, else the
+     * master's.
+     *
+     * The instance of DTSTART is the master itself, its end is its DTEND or
+     * DURATION.
+     */
+    private function currentDuration(): int
+    {
+        return $this->currentIsPeriod() ? $this->periodDurations[$this->currentDate->getTimestamp()] : $this->eventDuration;
+    }
+
+    /**
+     * Tells if the current instance from the master gets its end from an
+     * RDATE period, see currentDuration().
+     */
+    private function currentIsPeriod(): bool
+    {
+        return $this->periodDurations
+            && isset($this->periodDurations[$this->currentDate->getTimestamp()])
+            && $this->currentDate->getTimestamp() !== $this->startDate->getTimestamp();
     }
 
     /**
@@ -373,13 +455,13 @@ class EventIterator implements \Iterator
         if ($this->allDay) {
             // All-day events last a number of whole days: add them to the
             // wall-clock date, whatever the UTC offset changes in between.
-            return $this->currentDate->modify('+'.$this->eventDuration.' seconds');
+            return $this->currentDate->modify('+'.$this->currentDuration().' seconds');
         }
 
         // The duration is elapsed time: modify('+N seconds') would add it to
         // the wall-clock time, which is off by the offset change when the
         // instance spans a DST transition.
-        return $this->currentDate->setTimestamp($this->currentDate->getTimestamp() + $this->eventDuration);
+        return $this->currentDate->setTimestamp($this->currentDate->getTimestamp() + $this->currentDuration());
     }
 
     /**
@@ -464,6 +546,16 @@ class EventIterator implements \Iterator
         // them.
         $dtStartProp = $event->DTSTART;
         $dtEndProp = $event->DTEND;
+
+        if (null === $dtEndProp && $this->currentIsPeriod()) {
+            // The instance of an RDATE period ends with the period, not
+            // after the master's DURATION: it gets a DTEND of its own, of
+            // the type of its DTSTART, written below.
+            unset($event->DURATION);
+            $dtEndProp = clone $dtStartProp;
+            $dtEndProp->name = 'DTEND';
+            $event->add($dtEndProp);
+        }
 
         // A timed start with a DATE end: the end below is floating when the
         // start, as written, is. That depends on the text of the start, so
@@ -729,6 +821,21 @@ class EventIterator implements \Iterator
      * We use this to calculate the DTEND for subsequent events.
      */
     protected $eventDuration;
+
+    /**
+     * The RDATE periods, as [start, end], until indexPeriodDurations().
+     *
+     * @var list<array{\DateTimeInterface, \DateTimeInterface}>
+     */
+    private array $periods = [];
+
+    /**
+     * The duration in seconds of the instances that start an RDATE period,
+     * by the timestamp of their start.
+     *
+     * @var array<int, int>
+     */
+    private array $periodDurations = [];
 
     /**
      * A reference to the main (master) event.
