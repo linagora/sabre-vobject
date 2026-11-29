@@ -45,7 +45,7 @@ class UtcOffset extends Text
         // jCal and jCard write "+hh:mm[:ss]": only these separators are
         // removed, any other value is kept as it is.
         $value = array_map(
-            fn ($value) => is_string($value) ? preg_replace('/^([+-]\d\d):(\d\d)(?::(\d\d))?$/', '$1$2$3', $value) : $value,
+            fn ($value) => is_string($value) ? preg_replace('/^([+-]\d\d):(\d\d)(?::(\d\d))?$/D', '$1$2$3', $value) : $value,
             self::jsonWithoutNulls($value)
         );
         parent::setJsonValue($value);
@@ -61,7 +61,7 @@ class UtcOffset extends Text
         return array_map(
             function ($value) {
                 $value = (string) $value;
-                if (!preg_match('/^([+-]\d\d)(\d\d)(\d\d)?$/', $value, $matches)) {
+                if (!preg_match('/^([+-]\d\d)(\d\d)(\d\d)?$/D', $value, $matches)) {
                     // Not a MIME-dir offset (an invalid value, or a vCard
                     // 3.0 "-05:00"): kept as it is.
                     return $value;
@@ -85,8 +85,8 @@ class UtcOffset extends Text
         $messages = parent::validate($options);
 
         $regex = $this->root instanceof VCard
-            ? '/^[+-](?:[01]\d|2[0-3])(?::?[0-5]\d)?$/'
-            : '/^[+-](?:[01]\d|2[0-3])[0-5]\d(?:[0-5]\d)?$/';
+            ? '/^[+-](?:[01]\d|2[0-3])(?::?[0-5]\d)?$/D'
+            : '/^[+-](?:[01]\d|2[0-3])[0-5]\d(?:[0-5]\d)?$/D';
         foreach ($this->getParts() as $value) {
             if (!preg_match($regex, (string) $value)) {
                 $messages[] = [
