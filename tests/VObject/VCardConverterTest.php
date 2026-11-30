@@ -1770,4 +1770,37 @@ VCF;
         self::assertSame(substr($line, strrpos($line, ':') + 1), (string) $property, $vcard4->serialize());
         self::assertFalse(isset($property['X-APPLE-OMIT-YEAR']), $vcard4->serialize());
     }
+
+    public function testAppleKindWithUnknownValueBecomesPlainKind(): void
+    {
+        $input = <<<VCF
+BEGIN:VCARD
+VERSION:3.0
+UID:foo
+X-ADDRESSBOOKSERVER-KIND;VALUE=foo:group
+X-ADDRESSBOOKSERVER-MEMBER;VALUE=foo:urn:uuid:1
+END:VCARD
+VCF;
+        $output = Reader::read($input)->convert(Document::VCARD40);
+
+        self::assertSame('GROUP', (string) $output->KIND);
+        self::assertFalse(isset($output->KIND['VALUE']));
+        self::assertSame('urn:uuid:1', (string) $output->MEMBER);
+        self::assertFalse(isset($output->MEMBER['VALUE']));
+
+        $output = Reader::read(str_replace('X-ADDRESSBOOKSERVER-KIND;VALUE=foo:group', 'X-ABSHOWAS;VALUE=foo:COMPANY', $input))->convert(Document::VCARD40);
+        self::assertSame('ORG', (string) $output->KIND);
+        self::assertFalse(isset($output->KIND['VALUE']));
+    }
+
+    public function testKindWithUnknownValueBecomesPlainAppleKind(): void
+    {
+        foreach (['group' => 'X-ADDRESSBOOKSERVER-KIND', 'org' => 'X-ABSHOWAS'] as $kind => $extension) {
+            $input = "BEGIN:VCARD\nVERSION:4.0\nUID:foo\nFN:x\nKIND;VALUE=foo:$kind\nMEMBER;VALUE=foo:urn:uuid:1\nEND:VCARD\n";
+            $output = Reader::read($input)->convert(Document::VCARD30);
+
+            self::assertFalse(isset($output->{$extension}['VALUE']), $extension);
+            self::assertFalse(isset($output->{'X-ADDRESSBOOKSERVER-MEMBER'}['VALUE']));
+        }
+    }
 }
