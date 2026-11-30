@@ -211,6 +211,9 @@ class VCardConverter
                         // but apple has an extension that means the same
                         // thing.
                         $newProperty = $output->createProperty('X-ABSHOWAS', 'COMPANY');
+                        // The value is replaced: an unknown type described
+                        // the one of the source.
+                        unset($parameters['VALUE']);
                         break;
 
                     case 'individual':
@@ -220,10 +223,14 @@ class VCardConverter
                     case 'group':
                         // OS X addressbook property
                         $newProperty = $output->createProperty('X-ADDRESSBOOKSERVER-KIND', 'GROUP');
+                        unset($parameters['VALUE']);
                         break;
                 }
             } elseif ('MEMBER' === $property->name) {
                 $newProperty = $output->createProperty('X-ADDRESSBOOKSERVER-MEMBER', $property->getValue());
+                // A TEXT value of its own: an unknown type described the one
+                // of the source.
+                unset($parameters['VALUE']);
             } elseif (isset($input->KIND) && in_array($property->name, ['X-ABSHOWAS', 'X-ADDRESSBOOKSERVER-KIND'], true)) {
                 // A native KIND wins. KIND:individual is implicit, and
                 // KIND:org or group are written as one of these extensions:
@@ -271,6 +278,9 @@ class VCardConverter
                         // A native KIND wins, whatever the order of the lines.
                         if (!isset($output->KIND) && !isset($input->KIND)) {
                             $newProperty = $output->createProperty('KIND', 'ORG');
+                            // A single text value (RFC 6350 section 6.1.4):
+                            // an unknown type described the extension's.
+                            unset($parameters['VALUE']);
                         }
                     }
                     break;
@@ -282,6 +292,7 @@ class VCardConverter
                         // A native KIND wins, whatever the order of the lines.
                         if (!isset($output->KIND) && !isset($input->KIND)) {
                             $newProperty = $output->createProperty('KIND', 'GROUP');
+                            unset($parameters['VALUE']);
                         }
                     }
                     break;
@@ -303,6 +314,8 @@ class VCardConverter
                         'MEMBER',
                         str_replace(["\r\n", "\r", "\n"], '\n', (string) $property->getValue())
                     );
+                    // A URI value of its own.
+                    unset($parameters['VALUE']);
                     break;
                 case 'X-ANNIVERSARY':
                     // If we already have an anniversary property with the same
