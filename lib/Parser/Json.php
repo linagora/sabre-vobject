@@ -189,6 +189,9 @@ class Json extends Parser
 
         $prop = $this->root->createProperty($propertyName, null, $parameters, $valueType);
         self::assertValues($prop, $value);
+        if ($prop instanceof Text) {
+            $value = self::withFloatsAsText($value);
+        }
         $prop->setJsonValue(Property::jsonWithoutNulls($value));
 
         // We have to do something awkward here. FlatText as well as Text
@@ -349,6 +352,25 @@ class Json extends Parser
         }
 
         return true;
+    }
+
+    /**
+     * Writes the floats of a text value as the JSON numbers they were read
+     * from: serialize() would write them with the "precision" setting, 14
+     * significant digits, so that the stored text would lose digits. A text
+     * value is a JSON string (RFC 7095 section 3.4), as it is then written.
+     */
+    private static function withFloatsAsText(mixed $value): mixed
+    {
+        if (is_float($value)) {
+            // assertValues() let only finite floats through.
+            return (string) json_encode($value);
+        }
+        if (is_array($value)) {
+            return array_map(self::withFloatsAsText(...), $value);
+        }
+
+        return $value;
     }
 
     private static function isScalar(mixed $value): bool
