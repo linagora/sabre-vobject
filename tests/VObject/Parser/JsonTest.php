@@ -789,4 +789,19 @@ VCF;
         self::assertSame([], $card->validate(VObject\Node::PROFILE_CARDDAV | VObject\Node::REPAIR));
         self::assertSame("BDAY:1985-04-12\r\n", $card->BDAY->serialize());
     }
+
+    public function testFloatInTextValueKeepsItsDigits(): void
+    {
+        $card = VObject\Reader::readJson(
+            '["vcard",[["version",{},"text","4.0"],["fn",{},"text","J"],'
+            .'["n",{},"text",["De","J",0.1234567890123456,"",""]],'
+            .'["note",{},"text",1.111111111111111e+102]]]'
+        );
+        $reread = VObject\Reader::read($card->serialize());
+
+        self::assertSame('0.1234567890123456', $reread->N->getParts()[2]);
+        self::assertSame('1.111111111111111e+102', (string) $reread->NOTE);
+        // The tree holds the text that is stored.
+        self::assertSame(['De', 'J', '0.1234567890123456', '', ''], $card->N->jsonSerialize()[3]);
+    }
 }
