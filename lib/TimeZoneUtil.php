@@ -92,10 +92,25 @@ class TimeZoneUtil
      */
     private \WeakMap $contradictions;
 
+    /**
+     * Per document, the zone found for a known TZID name that its
+     * VTIMEZONEs do not contradict, while the document's VTIMEZONE revision
+     * is unchanged: the answer of findTimeZone() for each later DATE-TIME
+     * of the document with that TZID, without the finder cache and the
+     * contradiction memo in front of it. Keyed as $finderCache, and reset
+     * with it: no guesser is used on that path. As with $contradictions, a
+     * TZID or a TZOFFSETTO changed in place with setValue() is not seen
+     * until the revision changes. Its values do not reference the document.
+     *
+     * @var \WeakMap<Component, array{revision: int, zones: array<string, \DateTimeZone>}>
+     */
+    private \WeakMap $resolved;
+
     private function __construct()
     {
         $this->vtimezoneIndex = new \WeakMap();
         $this->contradictions = new \WeakMap();
+        $this->resolved = new \WeakMap();
         $this->addGuesser('lic', new GuessFromLicEntry());
         $this->addGuesser('msTzId', new GuessFromMsTzId());
         $this->addGuesser('observances', new GuessFromObservances());
@@ -120,6 +135,7 @@ class TimeZoneUtil
     {
         $this->timezoneFinders[$key] = $finder;
         $this->finderCache = [];
+        $this->resolved = new \WeakMap();
     }
 
     /**
@@ -138,6 +154,15 @@ class TimeZoneUtil
      */
     private function findTimeZone(string $tzid, ?Component $vcalendar = null, bool $failIfUncertain = false): \DateTimeZone
     {
+        if ($vcalendar) {
+            $key = ($failIfUncertain ? '1' : '0').$tzid;
+            $revision = $vcalendar->getVTimeZoneRevision();
+            $memo = $this->resolved[$vcalendar] ?? null;
+            if (null !== $memo && $memo['revision'] === $revision && isset($memo['zones'][$key])) {
+                return $memo['zones'][$key];
+            }
+        }
+
         // A known name (Windows, Exchange, Lotus, IANA) is preferred to the
         // document's VTIMEZONE, which Outlook often writes with its 1601
         // rules only, unless that VTIMEZONE gives none of the offsets the
@@ -148,6 +173,12 @@ class TimeZoneUtil
                 return $mapped;
             }
             if (!$this->contradictsInDocument($vcalendar, "mapped\0".$tzid, $mapped, fn () => $this->findVTimeZones($tzid, $vcalendar))) {
+                if (null === $memo || $memo['revision'] !== $revision || count($memo['zones']) >= self::FINDER_CACHE_LIMIT) {
+                    $memo = ['revision' => $revision, 'zones' => []];
+                }
+                $memo['zones'][$key] = $mapped;
+                $this->resolved[$vcalendar] = $memo;
+
                 return $mapped;
             }
         }

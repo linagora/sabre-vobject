@@ -669,6 +669,29 @@ HI;
         self::assertSame('Asia/Tokyo', TimeZoneUtil::getTimeZone('My Zone')->getName());
     }
 
+    public function testFinderAddedAfterALookupInADocumentIsUsed(): void
+    {
+        $calendar = new Component\VCalendar();
+        self::assertSame('Europe/Paris', TimeZoneUtil::getTimeZone('Europe/Paris', $calendar)->getName());
+
+        TimeZoneUtil::addTimezoneFinder('mine', new class implements TimezoneGuesser\TimezoneFinder {
+            public function find(string $tzid, ?bool $failIfUncertain = false): ?\DateTimeZone
+            {
+                return 'Europe/Paris' === $tzid ? new \DateTimeZone('Asia/Tokyo') : null;
+            }
+        });
+        // The built-in finder of IANA names comes first: replaced by one
+        // that finds nothing, the new finder gives the zone.
+        TimeZoneUtil::addTimezoneFinder('tzid', new class implements TimezoneGuesser\TimezoneFinder {
+            public function find(string $tzid, ?bool $failIfUncertain = false): ?\DateTimeZone
+            {
+                return null;
+            }
+        });
+
+        self::assertSame('Asia/Tokyo', TimeZoneUtil::getTimeZone('Europe/Paris', $calendar)->getName());
+    }
+
     public function testManyDistinctTzidsStillResolve(): void
     {
         for ($i = 0; $i < 250; ++$i) {
