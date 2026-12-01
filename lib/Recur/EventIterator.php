@@ -336,7 +336,14 @@ class EventIterator implements \Iterator
             return null;
         }
 
-        return $end instanceof \DateInterval ? \DateTimeImmutable::createFromInterface($start)->add($end) : $end;
+        if ($end instanceof \DateInterval) {
+            $end = \DateTimeImmutable::createFromInterface($start)->add($end);
+        }
+
+        // A duration can take the end past the year 9999, which PHP cannot
+        // read back from text (indexPeriodDurations() does): it ends there,
+        // as the dates getEventObject() writes.
+        return self::notAfterYear9999(\DateTimeImmutable::createFromInterface($end));
     }
 
     /**
@@ -352,8 +359,9 @@ class EventIterator implements \Iterator
             if ($this->allDay) {
                 $first = new \DateTimeImmutable($start->format('Y-m-d'), new \DateTimeZone('UTC'));
                 $last = new \DateTimeImmutable($end->format('Y-m-d'), new \DateTimeZone('UTC'));
-                if ($end->format('His') > '000000') {
-                    // The period ends during that day: the day is covered.
+                if ($end->format('His') > '000000' && $end->format('Y-m-d') < '9999-12-31') {
+                    // The period ends during that day: the day is covered,
+                    // up to 9999-12-31 which getEventObject() writes.
                     $last = $last->modify('+1 day');
                 }
                 $duration = max(86400, $last->getTimestamp() - $first->getTimestamp());
@@ -455,13 +463,13 @@ class EventIterator implements \Iterator
         if ($this->allDay) {
             // All-day events last a number of whole days: add them to the
             // wall-clock date, whatever the UTC offset changes in between.
-            return $this->currentDate->modify('+'.$this->currentDuration().' seconds');
+            return self::notAfterYear9999($this->currentDate->modify('+'.$this->currentDuration().' seconds'));
         }
 
         // The duration is elapsed time: modify('+N seconds') would add it to
         // the wall-clock time, which is off by the offset change when the
         // instance spans a DST transition.
-        return $this->currentDate->setTimestamp($this->currentDate->getTimestamp() + $this->currentDuration());
+        return self::notAfterYear9999($this->currentDate->setTimestamp($this->currentDate->getTimestamp() + $this->currentDuration()));
     }
 
     /**
