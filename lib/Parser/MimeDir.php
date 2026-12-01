@@ -929,6 +929,74 @@ class MimeDir extends Parser
      */
     public static function unescapeValue(string $input, string $delimiter = ';')
     {
+        if ('' !== $delimiter && ',' !== $delimiter && ';' !== $delimiter) {
+            return self::unescapeValueSlowly($input, $delimiter);
+        }
+        // strpos() runs memchr(), unlike strcspn() or strpbrk(). Most values
+        // have no backslash and no delimiter.
+        $backslash = strpos($input, '\\');
+        $split = '' === $delimiter ? false : strpos($input, $delimiter);
+        if (false === $backslash && false === $split) {
+            return $delimiter ? [$input] : $input;
+        }
+
+        // Read left to right, as the regex of unescapeValueSlowly() does: an
+        // escaped backslash followed by "n" is a backslash then "n". A
+        // backslash before any other character stays.
+        $values = [];
+        $value = '';
+        $start = 0;
+        while (true) {
+            if (false !== $split && (false === $backslash || $split < $backslash)) {
+                $values[] = $value.substr($input, $start, $split - $start);
+                $value = '';
+                $start = $split + 1;
+                $split = strpos($input, $delimiter, $start);
+                continue;
+            }
+            if (false === $backslash) {
+                break;
+            }
+            $value .= substr($input, $start, $backslash - $start);
+            $next = $input[$backslash + 1] ?? '';
+            switch ($next) {
+                case '\\':
+                case ';':
+                case ',':
+                    $value .= $next;
+                    $start = $backslash + 2;
+                    break;
+                case 'n':
+                case 'N':
+                    $value .= "\n";
+                    $start = $backslash + 2;
+                    break;
+                default:
+                    $value .= '\\';
+                    $start = $backslash + 1;
+            }
+            if (false !== $split && $split < $start) {
+                // The delimiter was escaped.
+                $split = strpos($input, $delimiter, $start);
+            }
+            $backslash = strpos($input, '\\', $start);
+        }
+        $value .= substr($input, $start);
+        if (!$delimiter) {
+            return $value;
+        }
+        $values[] = $value;
+
+        return $values;
+    }
+
+    /**
+     * unescapeValue() for any delimiter.
+     *
+     * @return string|string[]
+     */
+    private static function unescapeValueSlowly(string $input, string $delimiter)
+    {
         $regex = '#  (?: (\\\\ (?: \\\\ | N | n | ; | , ) )';
         if ($delimiter) {
             $regex .= ' | ('.$delimiter.')';
