@@ -471,4 +471,39 @@ EOF;
         $text = Reader::read("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n0:$value\r\nEND:VCALENDAR\r\n")->serialize();
         self::assertStringContainsString($value, Reader::read($text)->serialize());
     }
+
+    /**
+     * @param string|string[] $expected
+     */
+    #[DataProvider('provideUnescapeValue')]
+    public function testUnescapeValue(string $input, string $delimiter, $expected): void
+    {
+        self::assertSame($expected, MimeDir::unescapeValue($input, $delimiter));
+    }
+
+    /**
+     * @return array<string, array{string, string, string|string[]}>
+     */
+    public static function provideUnescapeValue(): array
+    {
+        return [
+            'empty, split' => ['', ',', ['']],
+            'empty, no split' => ['', '', ''],
+            'plain' => ['abc', ',', ['abc']],
+            'plain, no split' => ['abc', '', 'abc'],
+            'escapes' => ['a\\nb\\Nc\;d\\,e\\\\f', ',', ["a\nb\nc;d,e\\f"]],
+            'escapes, no split' => ['a\\nb\\Nc\;d\\,e\\\\f', '', "a\nb\nc;d,e\\f"],
+            'escaped backslash then n' => ['\\\\n', ',', ['\\n']],
+            'backslash before another character' => ['a\\xb', ';', ['a\\xb']],
+            'trailing backslash' => ['a\\', ',', ['a\\']],
+            'trailing backslash, no split' => ['a\\', '', 'a\\'],
+            'delimiters at both ends' => [',a,,b,', ',', ['', 'a', '', 'b', '']],
+            'only a delimiter' => [';', ';', ['', '']],
+            'other delimiter kept' => ['a;b', ',', ['a;b']],
+            'escaped delimiter' => ['a\\,b,c', ',', ['a,b', 'c']],
+            'escaped backslash before a delimiter' => ['a\\\\,b', ',', ['a\\', 'b']],
+            'backslash before another character, then a delimiter' => ['a\\x;b', ';', ['a\\x', 'b']],
+            'escapes on both sides of a delimiter' => ['\;a\\n;\\,b', ';', [";a\n", ',b']],
+        ];
+    }
 }
