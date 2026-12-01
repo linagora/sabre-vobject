@@ -608,7 +608,7 @@ class EventIterator implements \Iterator
     private function setInstanceDate(Property\ICalendar\DateTime $property, \DateTimeImmutable $date, bool $floating, bool $inUtc): void
     {
         if ($inUtc && $property->hasTime() && $this->readsBackAsTheSameInstant($property, $date, $floating)) {
-            $property->setDateTime($date->setTimezone(new \DateTimeZone('UTC')));
+            $property->setDateTime($date->setTimezone(self::utc()));
 
             return;
         }
@@ -642,10 +642,13 @@ class EventIterator implements \Iterator
         } else {
             $zone = $date->getTimezone();
         }
-        foreach ([$date->setTimezone($zone), $date->setTimezone(new \DateTimeZone('UTC'))] as $text) {
-            $year = (int) $text->format('Y');
-            if ($year < 0 || $year > 9999) {
-                return false;
+        $timestamp = $date->getTimestamp();
+        if ($timestamp < self::FIRST_TIMESTAMP + self::OFFSET_MARGIN || $timestamp > self::LAST_TIMESTAMP - self::OFFSET_MARGIN) {
+            foreach ([$date->setTimezone($zone), $date->setTimezone(self::utc())] as $text) {
+                $year = (int) $text->format('Y');
+                if ($year < 0 || $year > 9999) {
+                    return false;
+                }
             }
         }
         if ($floating) {
@@ -667,6 +670,30 @@ class EventIterator implements \Iterator
     }
 
     /**
+     * 0000-01-01T00:00:00Z and 9999-12-31T23:59:59Z, the first and last
+     * instants iCalendar can write (the year has 4 digits).
+     */
+    private const FIRST_TIMESTAMP = -62167219200;
+    private const LAST_TIMESTAMP = 253402300799;
+
+    /**
+     * More than any UTC offset PHP accepts (99:59): an instant further than
+     * that from FIRST_TIMESTAMP and LAST_TIMESTAMP has a 4-digit year in
+     * any time zone, so its dates need not be built to check it.
+     */
+    private const OFFSET_MARGIN = 5 * 86400;
+
+    private static ?\DateTimeZone $utc = null;
+
+    /**
+     * One UTC zone for all the instances: DateTimeZone is immutable.
+     */
+    private static function utc(): \DateTimeZone
+    {
+        return self::$utc ??= new \DateTimeZone('UTC');
+    }
+
+    /**
      * The duration added to a later instance can take its end past
      * 9999-12-31, which iCalendar cannot write (the year has 4 digits, RFC
      * 5545 section 3.3.4): such an end is the last second of 9999, both in
@@ -674,7 +701,11 @@ class EventIterator implements \Iterator
      */
     private static function notAfterYear9999(\DateTimeImmutable $dateTime): \DateTimeImmutable
     {
-        $last = new \DateTimeImmutable('9999-12-31 23:59:59', new \DateTimeZone('UTC'));
+        if ($dateTime->getTimestamp() <= self::LAST_TIMESTAMP - self::OFFSET_MARGIN) {
+            // Neither its UTC nor its local year can pass 9999.
+            return $dateTime;
+        }
+        $last = new \DateTimeImmutable('9999-12-31 23:59:59', self::utc());
         if ($dateTime > $last) {
             $dateTime = $last->setTimezone($dateTime->getTimezone());
         }
