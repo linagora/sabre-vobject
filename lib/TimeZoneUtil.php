@@ -88,7 +88,7 @@ class TimeZoneUtil
      * is looked up for every DATE-TIME. A TZOFFSETTO changed in place with
      * setValue() is not seen until then.
      *
-     * @var \WeakMap<Component, array{revision: int, tzids: array<string, bool>}>
+     * @var \WeakMap<Component, array{revision: int, keys: array<string, bool>}>
      */
     private \WeakMap $contradictions;
 
@@ -147,38 +147,38 @@ class TimeZoneUtil
             if (!$vcalendar) {
                 return $mapped;
             }
-            $revision = $vcalendar->getVTimeZoneRevision();
-            $memo = $this->contradictions[$vcalendar] ?? null;
-            if (null === $memo || $memo['revision'] !== $revision) {
-                $memo = ['revision' => $revision, 'tzids' => []];
-            }
-            if (!isset($memo['tzids'][$tzid])) {
-                $memo['tzids'][$tzid] = $this->contradicts($mapped, $this->findVTimeZones($tzid, $vcalendar));
-                $this->contradictions[$vcalendar] = $memo;
-            }
-            if (!$memo['tzids'][$tzid]) {
+            if (!$this->contradictsInDocument($vcalendar, "mapped\0".$tzid, $mapped, fn () => $this->findVTimeZones($tzid, $vcalendar))) {
                 return $mapped;
             }
         }
 
         $vtimezones = $vcalendar ? $this->findVTimeZones($tzid, $vcalendar) : [];
+        // When nothing follows the VTIMEZONE better: the known name, else
+        // the first guess that contradicts it, rather than the default zone.
+        $fallback = $mapped;
 
         // Each VTIMEZONE with that TZID in turn, as a guesser may fail on
         // one of them.
         foreach ($vtimezones as $vtimezone) {
             foreach ($this->timezoneGuessers as $timezoneGuesser) {
                 $timezone = $timezoneGuesser->guess($vtimezone, $failIfUncertain);
+                if (!$timezone instanceof \DateTimeZone) {
+                    continue;
+                }
                 // A guess from a name (X-LIC-LOCATION, X-MICROSOFT-CDO-TZID)
-                // may contradict the observances as well.
-                if ($timezone instanceof \DateTimeZone && !($mapped && $this->contradicts($timezone, [$vtimezone]))) {
+                // may contradict the observances as well, whether the TZID
+                // is a known name or not.
+                \assert($vcalendar instanceof Component);
+                $key = "guess\0".$tzid."\0".spl_object_id($vtimezone)."\0".$timezone->getName();
+                if (!$this->contradictsInDocument($vcalendar, $key, $timezone, fn () => [$vtimezone])) {
                     return $timezone;
                 }
+                $fallback ??= $timezone;
             }
         }
 
-        // Nothing follows the VTIMEZONE better than the known name.
-        if ($mapped instanceof \DateTimeZone) {
-            return $mapped;
+        if ($fallback instanceof \DateTimeZone) {
+            return $fallback;
         }
 
         if ($failIfUncertain) {
@@ -187,6 +187,29 @@ class TimeZoneUtil
 
         // If we got all the way here, we default to whatever has been set as the PHP default timezone.
         return new \DateTimeZone(date_default_timezone_get());
+    }
+
+    /**
+     * contradicts(), memoized per document and $key until a VTIMEZONE of
+     * the document, its TZID or its observances change
+     * (Component::getVTimeZoneRevision()), so that each DATE-TIME of a
+     * document does not read the observances again.
+     *
+     * @param callable(): array<Component\VTimeZone> $vtimezones
+     */
+    private function contradictsInDocument(Component $vcalendar, string $key, \DateTimeZone $zone, callable $vtimezones): bool
+    {
+        $revision = $vcalendar->getVTimeZoneRevision();
+        $memo = $this->contradictions[$vcalendar] ?? null;
+        if (null === $memo || $memo['revision'] !== $revision) {
+            $memo = ['revision' => $revision, 'keys' => []];
+        }
+        if (!isset($memo['keys'][$key])) {
+            $memo['keys'][$key] = $this->contradicts($zone, $vtimezones());
+            $this->contradictions[$vcalendar] = $memo;
+        }
+
+        return $memo['keys'][$key];
     }
 
     /**
@@ -307,7 +330,8 @@ class TimeZoneUtil
                 continue;
             }
             foreach ($observance->select('TZOFFSETTO') as $offset) {
-                if (preg_match('/^([+-])([0-9]{2})([0-9]{2})([0-9]{2})?$/D', trim((string) $offset), $matches)) {
+                // select() also returns a component of that name.
+                if ($offset instanceof Property && preg_match('/^([+-])([0-9]{2})([0-9]{2})([0-9]{2})?$/D', trim((string) $offset), $matches)) {
                     $seconds = (int) $matches[2] * 3600 + (int) $matches[3] * 60 + (int) ($matches[4] ?? 0);
                     $offsets[] = '-' === $matches[1] ? -$seconds : $seconds;
                 }

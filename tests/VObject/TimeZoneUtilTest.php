@@ -955,4 +955,55 @@ HI;
         $vtimezone->remove($observance);
         self::assertSame('Europe/Berlin', TimeZoneUtil::getTimeZone('W. Europe Standard Time', $calendar)->getName());
     }
+
+    /**
+     * An X-LIC-LOCATION that never had the offsets of the observances is
+     * not trusted, even when the TZID is not a known name: the observances
+     * give the zone.
+     */
+    public function testLicLocationContradictingObservancesOfUnknownTzid(): void
+    {
+        $ics = <<<ICS
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Test//EN
+BEGIN:VTIMEZONE
+TZID:Custom
+X-LIC-LOCATION:%s
+BEGIN:STANDARD
+DTSTART:16010101T030000
+TZOFFSETFROM:+0200
+TZOFFSETTO:+0100
+RRULE:FREQ=YEARLY;BYMONTH=6;BYDAY=-1SU
+END:STANDARD
+END:VTIMEZONE
+END:VCALENDAR
+ICS;
+        $instant = new \DateTimeImmutable('2026-07-15T12:00:00Z');
+
+        $vcal = Reader::read(sprintf($ics, 'Asia/Kolkata'));
+        $tz = TimeZoneUtil::getTimeZone('Custom', $vcal);
+        self::assertNotSame('Asia/Kolkata', $tz->getName());
+        self::assertSame(3600, $tz->getOffset($instant));
+        // Memoized, and seen again once X-LIC-LOCATION changes.
+        self::assertSame($tz->getName(), TimeZoneUtil::getTimeZone('Custom', $vcal)->getName());
+        $vcal->VTIMEZONE->{'X-LIC-LOCATION'} = 'Africa/Lagos';
+        self::assertSame('Africa/Lagos', TimeZoneUtil::getTimeZone('Custom', $vcal)->getName());
+
+        // When the observances give no zone, the contradicted name is still
+        // preferred to the default zone, as before.
+        TimeZoneUtil::addTimezoneGuesser('observances', new class implements TimezoneGuesser\TimezoneGuesser {
+            public function guess(Component\VTimeZone $vtimezone, ?bool $failIfUncertain = false): ?\DateTimeZone
+            {
+                return null;
+            }
+        });
+        $tz = TimeZoneUtil::getTimeZone('Custom', Reader::read(sprintf($ics, 'Asia/Kolkata')), true);
+        self::assertSame('Asia/Kolkata', $tz->getName());
+        TimeZoneUtil::clean();
+
+        // A name consistent with the observances is still trusted.
+        $tz = TimeZoneUtil::getTimeZone('Custom', Reader::read(sprintf($ics, 'Africa/Lagos')));
+        self::assertSame('Africa/Lagos', $tz->getName());
+    }
 }
