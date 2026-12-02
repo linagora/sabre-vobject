@@ -353,18 +353,26 @@ class MimeDir extends Parser
             if (strtoupper(\substr($line, 6)) === $this->root->name) {
                 throw new ParseException('Invalid MimeDir file. Unexpected component: "'.$line.'" in document type '.$this->root->name);
             }
+            if ($this->componentDepth >= self::MAX_COMPONENT_DEPTH) {
+                throw new ParseException('Invalid MimeDir file. Components are nested deeper than '.self::MAX_COMPONENT_DEPTH.' levels');
+            }
             $component = $this->root->createComponent(\substr($line, 6), [], false);
 
-            while (true) {
-                // Reading until we hit END:
-                $line = $this->readLine();
-                if ('END:' === strtoupper(\substr((string) $line, 0, 4))) {
-                    break;
+            ++$this->componentDepth;
+            try {
+                while (true) {
+                    // Reading until we hit END:
+                    $line = $this->readLine();
+                    if ('END:' === strtoupper(\substr((string) $line, 0, 4))) {
+                        break;
+                    }
+                    $result = $this->parseLine($line);
+                    if ($result) {
+                        $component->add($result);
+                    }
                 }
-                $result = $this->parseLine($line);
-                if ($result) {
-                    $component->add($result);
-                }
+            } finally {
+                --$this->componentDepth;
             }
 
             $name = strtoupper(\substr((string) $line, 4));
@@ -391,6 +399,11 @@ class MimeDir extends Parser
      * If that was not the case, we store it here.
      */
     protected ?string $lineBuffer = null;
+
+    /**
+     * How many components enclose the line being parsed, the root excluded.
+     */
+    private int $componentDepth = 0;
 
     /**
      * The real current line number.

@@ -506,4 +506,48 @@ EOF;
             'escapes on both sides of a delimiter' => ['\;a\\n;\\,b', ';', [";a\n", ',b']],
         ];
     }
+
+    /**
+     * An X-A nested $depth times in a VEVENT: the deepest component is
+     * enclosed by $depth components below the root.
+     */
+    private static function nestedCalendar(int $depth): string
+    {
+        return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:nested\r\n"
+            .str_repeat("BEGIN:X-A\r\n", $depth)
+            .str_repeat("END:X-A\r\n", $depth)
+            ."END:VEVENT\r\nEND:VCALENDAR\r\n";
+    }
+
+    public function testComponentsNestedTooDeepAreRejected(): void
+    {
+        $this->expectException(ParseException::class);
+        $this->expectExceptionMessage('nested deeper than 16 levels');
+        (new MimeDir())->parse(self::nestedCalendar(Parser::MAX_COMPONENT_DEPTH));
+    }
+
+    public function testThousandsOfNestedComponentsAreRejected(): void
+    {
+        $this->expectException(ParseException::class);
+        (new MimeDir())->parse(self::nestedCalendar(50000));
+    }
+
+    public function testComponentsNestedUpToTheLimitAreKeptAndEncodeAsJson(): void
+    {
+        $vcal = (new MimeDir())->parse(self::nestedCalendar(Parser::MAX_COMPONENT_DEPTH - 1));
+        self::assertInstanceOf(VCalendar::class, $vcal);
+        $component = $vcal->VEVENT;
+        for ($i = 0; $i < Parser::MAX_COMPONENT_DEPTH - 1; ++$i) {
+            $component = $component->{'X-A'};
+            self::assertNotNull($component);
+        }
+        self::assertJson(json_encode($vcal->jsonSerialize(), JSON_THROW_ON_ERROR));
+    }
+
+    public function testRealNestingStillParses(): void
+    {
+        $vcal = (new MimeDir())->parse("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260101T100000Z\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        self::assertInstanceOf(VCalendar::class, $vcal);
+        self::assertSame('DISPLAY', (string) $vcal->VEVENT->VALARM->ACTION);
+    }
 }

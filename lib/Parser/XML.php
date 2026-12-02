@@ -36,6 +36,11 @@ class XML extends Parser
     private ?array $pointer = null;
 
     /**
+     * How many components enclose the ones being parsed, the root excluded.
+     */
+    private int $componentDepth = 0;
+
+    /**
      * Document, root component.
      */
     protected ?Document $root = null;
@@ -109,6 +114,7 @@ class XML extends Parser
      * Parse a xCalendar component.
      *
      * @throws InvalidDataException
+     * @throws ParseException
      */
     protected function parseVCalendarComponents(Component $parentComponent): void
     {
@@ -298,10 +304,14 @@ class XML extends Parser
      * Parse a component.
      *
      * @throws InvalidDataException
+     * @throws ParseException
      */
     protected function parseComponent(Component $parentComponent): void
     {
         $components = $this->pointer['value'] ?? [];
+        if ([] !== $components && $this->componentDepth >= self::MAX_COMPONENT_DEPTH) {
+            throw new ParseException('Components are nested deeper than '.self::MAX_COMPONENT_DEPTH.' levels');
+        }
 
         foreach ($components as $component) {
             $componentName = static::getTagName($component['name']);
@@ -312,7 +322,12 @@ class XML extends Parser
             );
 
             $this->pointer = &$component;
-            $this->parseVCalendarComponents($currentComponent);
+            ++$this->componentDepth;
+            try {
+                $this->parseVCalendarComponents($currentComponent);
+            } finally {
+                --$this->componentDepth;
+            }
 
             $parentComponent->add($currentComponent);
         }

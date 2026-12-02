@@ -35,6 +35,11 @@ class Json extends Parser
     protected ?Document $root = null;
 
     /**
+     * How many components enclose the ones being parsed, the root excluded.
+     */
+    private int $componentDepth = 0;
+
+    /**
      * This method starts the parsing process.
      *
      * If the input was not supplied during construction, it's possible to pass
@@ -93,6 +98,9 @@ class Json extends Parser
         if (!is_array($jComp)) {
             throw new ParseException('A component must be an array');
         }
+        if ($this->componentDepth >= self::MAX_COMPONENT_DEPTH) {
+            throw new ParseException('Components are nested deeper than '.self::MAX_COMPONENT_DEPTH.' levels');
+        }
         self::assertComponentShape($jComp);
         // The name is written as-is when serializing to MimeDir.
         if (!is_string($jComp[0] ?? null) || !preg_match('/^[A-Z0-9-]+\z/i', $jComp[0])) {
@@ -111,10 +119,15 @@ class Json extends Parser
         );
 
         if (isset($jComp[2])) {
-            $components = array_map(
-                $self->parseComponent(...),
-                $jComp[2]
-            );
+            ++$this->componentDepth;
+            try {
+                $components = array_map(
+                    $self->parseComponent(...),
+                    $jComp[2]
+                );
+            } finally {
+                --$this->componentDepth;
+            }
         } else {
             $components = [];
         }

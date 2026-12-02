@@ -2706,4 +2706,30 @@ XML,
         $component = VObject\Reader::read($mimedir);
         self::assertXmlStringEqualsXmlString($xml, VObject\Writer::writeXml($component));
     }
+
+    /**
+     * An xCal VEVENT holding an x-a nested $depth times.
+     */
+    private static function nestedXCal(int $depth): string
+    {
+        return '<?xml version="1.0" encoding="UTF-8"?>'
+            .'<icalendar xmlns="urn:ietf:params:xml:ns:icalendar-2.0"><vcalendar><components><vevent><components>'
+            .str_repeat('<x-a><components>', $depth)
+            .str_repeat('</components></x-a>', $depth)
+            .'</components></vevent></components></vcalendar></icalendar>';
+    }
+
+    public function testComponentsNestedTooDeepAreRejected(): void
+    {
+        $this->expectException(VObject\ParseException::class);
+        $this->expectExceptionMessage('nested deeper than 16 levels');
+        (new XML())->parse(self::nestedXCal(Parser::MAX_COMPONENT_DEPTH));
+    }
+
+    public function testComponentsNestedUpToTheLimitAreKept(): void
+    {
+        $vcal = (new XML())->parse(self::nestedXCal(Parser::MAX_COMPONENT_DEPTH - 1));
+        self::assertInstanceOf(VObject\Component\VCalendar::class, $vcal);
+        self::assertJson(json_encode($vcal->jsonSerialize(), JSON_THROW_ON_ERROR));
+    }
 }

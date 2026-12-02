@@ -31,6 +31,17 @@ abstract class Parser
     public const OPTION_IGNORE_INVALID_LINES = 2;
 
     /**
+     * How deep components may nest below the root component.
+     *
+     * Real iCalendar objects nest 2 levels at most (VEVENT > VALARM,
+     * VTIMEZONE > STANDARD), and vCards do not nest. The parsers refuse
+     * deeper input: such a tree recurses without limit while parsing, cloning
+     * or validating, and can no longer be serialized with json_encode().
+     * Trees built in code are not checked.
+     */
+    public const MAX_COMPONENT_DEPTH = 16;
+
+    /**
      * Creates the parser.
      *
      * Optionally, it's possible to parse the input stream here.
