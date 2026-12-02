@@ -804,4 +804,35 @@ VCF;
         // The tree holds the text that is stored.
         self::assertSame(['De', 'J', '0.1234567890123456', '', ''], $card->N->jsonSerialize()[3]);
     }
+
+    /**
+     * A jCal VEVENT holding an x-a nested $depth times.
+     */
+    private static function nestedJCal(int $depth): array
+    {
+        $component = ['x-a', [], []];
+        for ($i = 1; $i < $depth; ++$i) {
+            $component = ['x-a', [], [$component]];
+        }
+
+        return ['vcalendar', [['version', new \stdClass(), 'text', '2.0']], [
+            ['vevent', [['uid', new \stdClass(), 'text', 'nested']], [$component]],
+        ]];
+    }
+
+    public function testComponentsNestedTooDeepAreRejected(): void
+    {
+        $this->expectException(ParseException::class);
+        $this->expectExceptionMessage('nested deeper than 16 levels');
+        (new Json())->parse(self::nestedJCal(Parser::MAX_COMPONENT_DEPTH));
+    }
+
+    public function testComponentsNestedUpToTheLimitAreKept(): void
+    {
+        $vcal = (new Json())->parse(self::nestedJCal(Parser::MAX_COMPONENT_DEPTH - 1));
+        self::assertInstanceOf(VObject\Component\VCalendar::class, $vcal);
+        self::assertJson(json_encode($vcal->jsonSerialize(), JSON_THROW_ON_ERROR));
+        // The MimeDir parser accepts what the jCal parser produced.
+        self::assertInstanceOf(VObject\Component\VCalendar::class, (new MimeDir())->parse($vcal->serialize()));
+    }
 }
