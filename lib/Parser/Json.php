@@ -185,7 +185,7 @@ class Json extends Parser
                 throw new ParseException('Invalid value for parameter '.$parameterName.' of property '.$propertyName);
             }
             // A parameter value is a string (RFC 7095 / 7265): a number or a
-            // boolean is kept as its JSON text, the text that is stored,
+            // boolean is kept as its json_encode() text, which is stored,
             // and not as PHP's cast of it (14 digits, 1.0E+20, false → "").
             // The group is checked below and must stay a string.
             if ('group' !== $parameterName) {
