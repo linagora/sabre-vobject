@@ -184,6 +184,13 @@ class Json extends Parser
             if (!self::isScalarOrList($parameterValue)) {
                 throw new ParseException('Invalid value for parameter '.$parameterName.' of property '.$propertyName);
             }
+            // A parameter value is a string (RFC 7095 / 7265): a number or a
+            // boolean is kept as its JSON text, the text that is stored,
+            // and not as PHP's cast of it (14 digits, 1.0E+20, false → "").
+            // The group is checked below and must stay a string.
+            if ('group' !== $parameterName) {
+                $parameters[$parameterName] = self::withScalarsAsText($parameterValue);
+            }
         }
 
         $value = array_slice($jProp, 3);
@@ -381,6 +388,19 @@ class Json extends Parser
         }
         if (is_array($value)) {
             return array_map(self::withFloatsAsText(...), $value);
+        }
+
+        return $value;
+    }
+
+    private static function withScalarsAsText(mixed $value): mixed
+    {
+        if (is_int($value) || is_float($value) || is_bool($value)) {
+            // isScalarOrList() let only finite floats through.
+            return (string) json_encode($value);
+        }
+        if (is_array($value)) {
+            return array_map(self::withScalarsAsText(...), $value);
         }
 
         return $value;
