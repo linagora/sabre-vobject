@@ -1029,4 +1029,39 @@ ICS;
         $tz = TimeZoneUtil::getTimeZone('Custom', Reader::read(sprintf($ics, 'Africa/Lagos')));
         self::assertSame('Africa/Lagos', $tz->getName());
     }
+
+    public function testObservanceRdateWithRecurValueIsIgnored(): void
+    {
+        $ics = <<<ICS
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//test//EN
+BEGIN:VTIMEZONE
+TZID:Custom Zone
+BEGIN:STANDARD
+DTSTART:19700101T000000
+TZOFFSETFROM:+0530
+TZOFFSETTO:+0530
+RDATE;VALUE=RECUR:FREQ=DAILY;BYDAY=MO,TU;UNTIL=20261103T000000
+END:STANDARD
+END:VTIMEZONE
+BEGIN:VEVENT
+UID:x
+DTSTAMP:20260101T000000Z
+DTSTART;TZID=Custom Zone:20261103T090000
+END:VEVENT
+END:VCALENDAR
+ICS;
+        $vcal = Reader::read($ics);
+        set_error_handler(static function (int $no, string $str, string $file, int $line): bool {
+            throw new \ErrorException($str, 0, $no, $file, $line);
+        });
+        try {
+            $dt = $vcal->VEVENT->DTSTART->getDateTime();
+        } finally {
+            restore_error_handler();
+        }
+        // The RDATE is not a date: the observance alone gives +05:30.
+        self::assertSame('2026-11-03T09:00:00+05:30', $dt->format('c'));
+    }
 }
