@@ -2,13 +2,15 @@
 
 namespace Sabre\VObject\Parser;
 
-use Sabre\VObject\Component;
 use Sabre\VObject\Component\VCalendar;
 use Sabre\VObject\Component\VCard;
 use Sabre\VObject\Document;
 use Sabre\VObject\EofException;
+use Sabre\VObject\InvalidDataException;
 use Sabre\VObject\Node;
+use Sabre\VObject\Parameter;
 use Sabre\VObject\ParseException;
+use Sabre\VObject\Property;
 
 /**
  * MimeDir parser.
@@ -25,22 +27,63 @@ use Sabre\VObject\ParseException;
  */
 class MimeDir extends Parser
 {
+    public const TOKEN_PROPNAME = 1;
+    public const TOKEN_PROPVALUE = 2;
+    public const TOKEN_PARAMNAME = 3;
+    public const TOKEN_PARAMVALUE = 4;
+
     /**
-     * The input stream.
+     * The input stream. Null when the input was given as a string.
      *
-     * @var resource
+     * @var resource|null
      */
     protected $input;
 
     /**
-     * Root component.
-     *
-     * @var Component
+     * The input when it was given as a string, read from $position without
+     * a stream: a string is what nearly every caller passes.
      */
-    protected $root;
+    private ?string $data = null;
 
     /**
-     * By default all input will be assumed to be UTF-8.
+     * The offset in $data of the next physical line.
+     */
+    private int $position = 0;
+
+    /**
+     * The current line, unfolded, and the offsets in it where a continuation
+     * line starts: the raw line is only rebuilt from them for a
+     * quoted-printable value, see getRawLine().
+     */
+    private string $unfoldedLine = '';
+
+    /**
+     * @var list<int>
+     */
+    private array $folds = [];
+
+    /**
+     * The tokenizing regex of readProperty(), by OPTION_FORGIVING: built
+     * once, so that PCRE finds it in its cache by the same string.
+     *
+     * @var array<int, string>
+     */
+    private static array $tokenRegex = [];
+
+    /**
+     * The characters of a property name, as the tokenizing regex reads them
+     * case-insensitively.
+     */
+    private const NAME_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-.';
+    private const FORGIVING_NAME_CHARS = self::NAME_CHARS.'_/';
+
+    /**
+     * Root component.
+     */
+    protected ?Document $root = null;
+
+    /**
+     * By default, all input will be assumed to be UTF-8.
      *
      * However, both iCalendar and vCard might be encoded using different
      * character sets. The character set is usually set in the mime-type.
@@ -48,17 +91,15 @@ class MimeDir extends Parser
      * If this is the case, use setEncoding to specify that a different
      * encoding will be used. If this is set, the parser will automatically
      * convert all incoming data to UTF-8.
-     *
-     * @var string
      */
-    protected $charset = 'UTF-8';
+    protected string $charset = 'UTF-8';
 
     /**
      * The list of character sets we support when decoding.
      *
      * This would be a const expression but for now we need to support PHP 5.5
      */
-    protected static $SUPPORTED_CHARSETS = [
+    protected static array $SUPPORTED_CHARSETS = [
         'UTF-8',
         'ISO-8859-1',
         'Windows-1252',
@@ -71,16 +112,21 @@ class MimeDir extends Parser
      * used.
      *
      * @param string|resource|null $input
-     * @param int                  $options
      *
-     * @return \Sabre\VObject\Document
+     * @throws ParseException
      */
-    public function parse($input = null, $options = 0)
+    public function parse($input = null, int $options = 0): ?Document
     {
         $this->root = null;
 
-        if (!is_null($input)) {
+        if (!\is_null($input)) {
             $this->setInput($input);
+        }
+
+        if (null === $this->data && !\is_resource($this->input)) {
+            // Null was passed as input, but there was no existing input buffer
+            // There is nothing to parse.
+            throw new ParseException('No input provided to parse');
         }
 
         if (0 !== $options) {
@@ -93,7 +139,7 @@ class MimeDir extends Parser
     }
 
     /**
-     * By default all input will be assumed to be UTF-8.
+     * By default, all input will be assumed to be UTF-8.
      *
      * However, both iCalendar and vCard might be encoded using different
      * character sets. The character set is usually set in the mime-type.
@@ -101,12 +147,10 @@ class MimeDir extends Parser
      * If this is the case, use setEncoding to specify that a different
      * encoding will be used. If this is set, the parser will automatically
      * convert all incoming data to UTF-8.
-     *
-     * @param string $charset
      */
-    public function setCharset($charset)
+    public function setCharset(string $charset): void
     {
-        if (!in_array($charset, self::$SUPPORTED_CHARSETS)) {
+        if (!in_array($charset, self::$SUPPORTED_CHARSETS, true)) {
             throw new \InvalidArgumentException('Unsupported encoding. (Supported encodings: '.implode(', ', self::$SUPPORTED_CHARSETS).')');
         }
         $this->charset = $charset;
@@ -116,6 +160,8 @@ class MimeDir extends Parser
      * Sets the input buffer. Must be a string or stream.
      *
      * @param resource|string $input
+     *
+     * @return void
      */
     public function setInput($input)
     {
@@ -124,12 +170,12 @@ class MimeDir extends Parser
         $this->startLine = 0;
 
         if (is_string($input)) {
-            // Convering to a stream.
-            $stream = fopen('php://temp', 'r+');
-            fwrite($stream, $input);
-            rewind($stream);
-            $this->input = $stream;
+            // Read in place, see readLine().
+            $this->data = $input;
+            $this->position = 0;
+            $this->input = null;
         } elseif (is_resource($input)) {
+            $this->data = null;
             $this->input = $input;
         } else {
             throw new \InvalidArgumentException('This parser can only read from strings or streams.');
@@ -138,37 +184,42 @@ class MimeDir extends Parser
 
     /**
      * Parses an entire document.
+     *
+     * @throws EofException
+     * @throws ParseException
      */
-    protected function parseDocument()
+    protected function parseDocument(): void
     {
         $line = $this->readLine();
 
         // BOM is ZERO WIDTH NO-BREAK SPACE (U+FEFF).
         // It's 0xEF 0xBB 0xBF in UTF-8 hex.
-        if (3 <= strlen($line)
-            && 0xef === ord($line[0])
-            && 0xbb === ord($line[1])
-            && 0xbf === ord($line[2])) {
-            $line = substr($line, 3);
+        if (3 <= strlen((string) $line)
+            && 0xEF === ord($line[0])
+            && 0xBB === ord($line[1])
+            && 0xBF === ord($line[2])) {
+            $line = \substr((string) $line, 3);
         }
 
-        switch (strtoupper($line)) {
-            case 'BEGIN:VCALENDAR':
-                $class = VCalendar::$componentMap['VCALENDAR'];
-                break;
-            case 'BEGIN:VCARD':
-                $class = VCard::$componentMap['VCARD'];
-                break;
-            default:
-                throw new ParseException('This parser only supports VCARD and VCALENDAR files');
-        }
+        $class = match (strtoupper((string) $line)) {
+            'BEGIN:VCALENDAR' => VCalendar::$componentMap['VCALENDAR'],
+            'BEGIN:VCARD' => VCard::$componentMap['VCARD'],
+            default => throw new ParseException('This parser only supports VCARD and VCALENDAR files'),
+        };
 
         $this->root = new $class([], false);
+        if ($this->root instanceof VCard) {
+            $this->findVCardVersion($this->root);
+        }
 
         while (true) {
             // Reading until we hit END:
-            $line = $this->readLine();
-            if ('END:' === strtoupper(substr($line, 0, 4))) {
+            try {
+                $line = $this->readLine();
+            } catch (EofException) {
+                $line = 'END:'.$this->root->name;
+            }
+            if ('END:' === strtoupper(\substr((string) $line, 0, 4))) {
                 break;
             }
             $result = $this->parseLine($line);
@@ -177,10 +228,111 @@ class MimeDir extends Parser
             }
         }
 
-        $name = strtoupper(substr($line, 4));
+        // The look-ahead only served to read the properties: from now on, the
+        // type of the document comes from its VERSION property.
+        if ($this->root instanceof VCard) {
+            $this->root->forgetDocumentVersion();
+        }
+
+        $name = strtoupper(\substr((string) $line, 4));
         if ($name !== $this->root->name) {
             throw new ParseException('Invalid MimeDir file. expected: "END:'.$this->root->name.'" got: "END:'.$name.'"');
         }
+    }
+
+    /**
+     * Gives a vCard its version when VERSION comes after other properties, as
+     * RFC 2426 allows: these properties would otherwise be read for an unknown
+     * version, and differently once serialize() has moved VERSION first.
+     *
+     * The input is left where it was. An input that cannot seek is read in
+     * order.
+     */
+    private function findVCardVersion(VCard $vcard): void
+    {
+        // A line without a colon is read as an empty VERSION, and a colon in a
+        // quoted parameter value does not start the value.
+        $versionRegex = '/^(?:[^.:;"]+\.)?VERSION(?:;(?:[^":]|"[^"]*")*)?(?::(.*))?$/i';
+        // No buffered line means the next one is empty, or the input ended.
+        if (null !== $this->lineBuffer && 1 === preg_match($versionRegex, $this->lineBuffer)) {
+            // VERSION comes first, as nearly always.
+            return;
+        }
+        if (null !== $this->data) {
+            $position = $this->position;
+        } else {
+            $position = ftell($this->input);
+            if (false === $position || !stream_get_meta_data($this->input)['seekable']) {
+                return;
+            }
+        }
+
+        // A VERSION inside a nested component is not the version of the card.
+        $depth = 0;
+        foreach ($this->readUnfoldedLines($this->lineBuffer ?? '') as $line) {
+            if ('' === $line) {
+                // Empty lines are skipped, as readLine() does.
+                continue;
+            }
+            $keyword = strtoupper(substr($line, 0, 6));
+            if ('BEGIN:' === $keyword) {
+                ++$depth;
+            } elseif (str_starts_with($keyword, 'END:')) {
+                if (0 === $depth) {
+                    break;
+                }
+                --$depth;
+            } elseif (0 === $depth && preg_match($versionRegex, $line, $matches)) {
+                $vcard->setDocumentVersion($matches[1] ?? '');
+                break;
+            }
+        }
+        if (null !== $this->data) {
+            $this->position = $position;
+        } else {
+            fseek($this->input, $position);
+        }
+    }
+
+    /**
+     * Yields the lines that follow in the input, joined with their
+     * continuation lines, as readLine() reads them.
+     *
+     * @return \Generator<string>
+     */
+    private function readUnfoldedLines(string $line): \Generator
+    {
+        while (false !== ($next = $this->readPhysicalLine())) {
+            $next = rtrim($next, "\r\n");
+            if ('' !== $next && (' ' === $next[0] || "\t" === $next[0])) {
+                $line .= substr($next, 1);
+                continue;
+            }
+            yield $line;
+            $line = $next;
+        }
+        yield $line;
+    }
+
+    /**
+     * Reads the next physical line as fgets() does: with its line feed, or
+     * false at the end of the input.
+     */
+    private function readPhysicalLine(): string|false
+    {
+        if (null === $this->data) {
+            return fgets($this->input);
+        }
+        $length = \strlen($this->data);
+        if ($this->position >= $length) {
+            return false;
+        }
+        $end = strpos($this->data, "\n", $this->position);
+        $end = false === $end ? $length : $end + 1;
+        $line = substr($this->data, $this->position, $end - $this->position);
+        $this->position = $end;
+
+        return $line;
     }
 
     /**
@@ -189,42 +341,55 @@ class MimeDir extends Parser
      *
      * @param string $line Unfolded line
      *
-     * @return Node
+     * @return Node|Property|false
+     *
+     * @throws EofException
+     * @throws ParseException
      */
-    protected function parseLine($line)
+    protected function parseLine(string $line)
     {
         // Start of a new component
-        if ('BEGIN:' === strtoupper(substr($line, 0, 6))) {
-            $component = $this->root->createComponent(substr($line, 6), [], false);
+        if ('BEGIN:' === strtoupper(\substr($line, 0, 6))) {
+            if (strtoupper(\substr($line, 6)) === $this->root->name) {
+                throw new ParseException('Invalid MimeDir file. Unexpected component: "'.$line.'" in document type '.$this->root->name);
+            }
+            if ($this->componentDepth >= self::MAX_COMPONENT_DEPTH) {
+                throw new ParseException('Invalid MimeDir file. Components are nested deeper than '.self::MAX_COMPONENT_DEPTH.' levels');
+            }
+            $component = $this->root->createComponent(\substr($line, 6), [], false);
 
-            while (true) {
-                // Reading until we hit END:
-                $line = $this->readLine();
-                if ('END:' === strtoupper(substr($line, 0, 4))) {
-                    break;
+            ++$this->componentDepth;
+            try {
+                while (true) {
+                    // Reading until we hit END:
+                    $line = $this->readLine();
+                    if ('END:' === strtoupper(\substr((string) $line, 0, 4))) {
+                        break;
+                    }
+                    $result = $this->parseLine($line);
+                    if ($result) {
+                        $component->add($result);
+                    }
                 }
-                $result = $this->parseLine($line);
-                if ($result) {
-                    $component->add($result);
-                }
+            } finally {
+                --$this->componentDepth;
             }
 
-            $name = strtoupper(substr($line, 4));
+            $name = strtoupper(\substr((string) $line, 4));
             if ($name !== $component->name) {
                 throw new ParseException('Invalid MimeDir file. expected: "END:'.$component->name.'" got: "END:'.$name.'"');
             }
 
             return $component;
-        } else {
-            // Property reader
-            $property = $this->readProperty($line);
-            if (!$property) {
-                // Ignored line
-                return false;
-            }
-
-            return $property;
         }
+        // Property reader
+        $property = $this->readProperty($line);
+        if (!$property) {
+            // Ignored line
+            return false;
+        }
+
+        return $property;
     }
 
     /**
@@ -232,92 +397,207 @@ class MimeDir extends Parser
      * the next line.
      *
      * If that was not the case, we store it here.
-     *
-     * @var null|string
      */
-    protected $lineBuffer;
+    protected ?string $lineBuffer = null;
+
+    /**
+     * How many components enclose the line being parsed, the root excluded.
+     */
+    private int $componentDepth = 0;
 
     /**
      * The real current line number.
      */
-    protected $lineIndex = 0;
+    protected int $lineIndex = 0;
 
     /**
      * In the case of unfolded lines, this property holds the line number for
      * the start of the line.
-     *
-     * @var int
      */
-    protected $startLine = 0;
+    protected int $startLine = 0;
 
     /**
-     * Contains a 'raw' representation of the current line.
+     * Contains a 'raw' representation of the current line: the continuation
+     * lines are kept, after a line feed and a space.
      *
-     * @var string
+     * Only filled by getRawLine(), as only a quoted-printable value needs it.
      */
-    protected $rawLine;
+    protected string $rawLine;
 
     /**
      * Reads a single line from the buffer.
      *
      * This method strips any newlines and also takes care of unfolding.
      *
-     * @throws \Sabre\VObject\EofException
-     *
-     * @return string
+     * @throws EofException|ParseException
      */
-    protected function readLine()
+    protected function readLine(): ?string
     {
+        if (null !== $this->data) {
+            return $this->readStringLine();
+        }
         if (!\is_null($this->lineBuffer)) {
-            $rawLine = $this->lineBuffer;
+            $line = $this->lineBuffer;
             $this->lineBuffer = null;
         } else {
             do {
                 $eof = \feof($this->input);
 
-                $rawLine = \fgets($this->input);
+                $line = \fgets($this->input);
 
-                if ($eof || (\feof($this->input) && false === $rawLine)) {
+                if ($eof || (\feof($this->input) && false === $line)) {
                     throw new EofException('End of document reached prematurely');
                 }
-                if (false === $rawLine) {
+                if (false === $line) {
                     throw new ParseException('Error reading from input stream');
                 }
-                $rawLine = \rtrim($rawLine, "\r\n");
-            } while ('' === $rawLine); // Skipping empty lines
+                $line = \rtrim($line, "\r\n");
+            } while ('' === $line); // Skipping empty lines
             ++$this->lineIndex;
         }
-        $line = $rawLine;
 
         $this->startLine = $this->lineIndex;
+        $folds = [];
 
         // Looking ahead for folded lines.
         while (true) {
-            $nextLine = \rtrim(\fgets($this->input), "\r\n");
+            $nextLine = \rtrim((string) \fgets($this->input), "\r\n");
             ++$this->lineIndex;
-            if (!$nextLine) {
+            if ('' === $nextLine) {
                 break;
             }
             if ("\t" === $nextLine[0] || ' ' === $nextLine[0]) {
-                $curLine = \substr($nextLine, 1);
-                $line .= $curLine;
-                $rawLine .= "\n ".$curLine;
+                $folds[] = \strlen($line);
+                $line .= \substr($nextLine, 1);
             } else {
                 $this->lineBuffer = $nextLine;
                 break;
             }
         }
-        $this->rawLine = $rawLine;
+        $this->unfoldedLine = $line;
+        $this->folds = $folds;
 
         return $line;
     }
 
     /**
-     * Reads a property or component from a line.
+     * readLine() for a string input: the same lines, read with strpos() from
+     * $position instead of a stream.
+     *
+     * @throws EofException
      */
-    protected function readProperty($line)
+    private function readStringLine(): string
     {
-        if ($this->options & self::OPTION_FORGIVING) {
+        $data = (string) $this->data;
+        $length = \strlen($data);
+        $position = $this->position;
+
+        if (!\is_null($this->lineBuffer)) {
+            $line = $this->lineBuffer;
+            $this->lineBuffer = null;
+        } else {
+            do {
+                if ($position >= $length) {
+                    $this->position = $position;
+                    throw new EofException('End of document reached prematurely');
+                }
+                $end = \strpos($data, "\n", $position);
+                if (false === $end) {
+                    $end = $length;
+                }
+                // The line has no line feed: only carriage returns are left
+                // to remove.
+                $line = \rtrim(\substr($data, $position, $end - $position), "\r");
+                $position = $end + 1;
+            } while ('' === $line); // Skipping empty lines
+            ++$this->lineIndex;
+        }
+
+        $this->startLine = $this->lineIndex;
+        $folds = [];
+
+        // Looking ahead for folded lines.
+        while (true) {
+            ++$this->lineIndex;
+            if ($position >= $length) {
+                break;
+            }
+            $end = \strpos($data, "\n", $position);
+            if (false === $end) {
+                $end = $length;
+            }
+            $first = $data[$position];
+            if ("\t" === $first || ' ' === $first) {
+                $folds[] = \strlen($line);
+                $line .= \rtrim(\substr($data, $position + 1, $end - $position - 1), "\r");
+                $position = $end + 1;
+                continue;
+            }
+            $nextLine = \rtrim(\substr($data, $position, $end - $position), "\r");
+            $position = $end + 1;
+            if ('' !== $nextLine) {
+                $this->lineBuffer = $nextLine;
+            }
+            break;
+        }
+        $this->position = $position;
+        $this->unfoldedLine = $line;
+        $this->folds = $folds;
+
+        return $line;
+    }
+
+    /**
+     * Returns the current line with its continuation lines kept, each after
+     * a line feed and a space, and stores it in $rawLine.
+     */
+    protected function getRawLine(): string
+    {
+        $rawLine = '';
+        $previous = 0;
+        foreach ($this->folds as $fold) {
+            $rawLine .= \substr($this->unfoldedLine, $previous, $fold - $previous)."\n ";
+            $previous = $fold;
+        }
+
+        return $this->rawLine = $rawLine.\substr($this->unfoldedLine, $previous);
+    }
+
+    /**
+     * Reads a property or component from a line.
+     *
+     * @return Property|false
+     *
+     * @throws ParseException|InvalidDataException
+     */
+    protected function readProperty(string $line)
+    {
+        $forgiving = $this->options & self::OPTION_FORGIVING;
+
+        // Most lines have no parameter (UID:..., SUMMARY:...): the name runs
+        // up to the first colon. The tokenizing regex reads them the same
+        // way, the value being everything after that colon, as no line holds
+        // a line feed.
+        $nameLength = strspn($line, $forgiving ? self::FORGIVING_NAME_CHARS : self::NAME_CHARS);
+        if (0 < $nameLength && ':' === ($line[$nameLength] ?? '') && !str_contains($line, "\n")) {
+            $property = [
+                'name' => strtoupper(\substr($line, 0, $nameLength)),
+                'parameters' => [],
+                'value' => \substr($line, $nameLength + 1),
+            ];
+        } else {
+            $property = $this->tokenizeProperty($line, self::$tokenRegex[$forgiving] ??= self::buildTokenRegex($forgiving));
+        }
+
+        return $this->createPropertyFromTokens($line, $property);
+    }
+
+    /**
+     * The regex that reads the tokens of a line, see readTokens().
+     */
+    private static function buildTokenRegex(int $forgiving): string
+    {
+        if ($forgiving) {
             $propNameToken = 'A-Z0-9\-\._\\/';
         } else {
             $propNameToken = 'A-Z0-9\-\.';
@@ -340,14 +620,30 @@ class MimeDir extends Parser
             ) (?=[;:,])
             /xi";
 
-        //echo $regex, "\n"; die();
-        preg_match_all($regex, $line, $matches, PREG_SET_ORDER);
+        return $regex;
+    }
 
+    /**
+     * Reads the name, parameters and value of a line with the tokenizing
+     * regex.
+     *
+     * @return array{name: ?string, parameters: array<string, mixed>, value: ?string}
+     *
+     * @throws ParseException
+     */
+    private function tokenizeProperty(string $line, string $regex): array
+    {
         $property = [
             'name' => null,
             'parameters' => [],
             'value' => null,
         ];
+
+        /*
+         * Keep track on the last token we parsed in order to do
+         * better error checking
+         */
+        $lastToken = null;
 
         $lastParam = null;
 
@@ -358,44 +654,66 @@ class MimeDir extends Parser
          * sub-pattern matched, the subsequent named patterns will not show up
          * in the result.
          */
-        foreach ($matches as $match) {
+        foreach ($this->readTokens($regex, $line) as $match) {
+            // Each group is a [string, offset] pair: see readTokens().
             if (isset($match['paramValue'])) {
-                if ($match['paramValue'] && '"' === $match['paramValue'][0]) {
-                    $value = substr($match['paramValue'], 1, -1);
+                $paramValue = $match['paramValue'][0];
+                if ($paramValue && '"' === $paramValue[0]) {
+                    $value = \substr($paramValue, 1, -1);
                 } else {
-                    $value = $match['paramValue'];
+                    $value = $paramValue;
                 }
 
                 $value = $this->unescapeParam($value);
 
-                if (is_null($lastParam)) {
+                if (\is_null($lastParam)) {
+                    if ($this->options & self::OPTION_IGNORE_INVALID_LINES) {
+                        // When the property can't be matched and the configuration
+                        // option is set to ignore invalid lines, we ignore this line
+                        // This can happen when servers provide faulty data as iCloud
+                        //  frequently does with X-APPLE-STRUCTURED-LOCATION
+                        $lastToken = self::TOKEN_PARAMVALUE;
+                        continue;
+                    }
                     throw new ParseException('Invalid Mimedir file. Line starting at '.$this->startLine.' did not follow iCalendar/vCard conventions');
                 }
-                if (is_null($property['parameters'][$lastParam])) {
+
+                if ('=' === $match[0][0][0] && self::TOKEN_PARAMNAME !== $lastToken) {
+                    throw new ParseException('Invalid Mimedir file. Line starting at '.$this->startLine.': Missing parameter name for parameter value "'.$paramValue.'"');
+                }
+
+                if (\is_null($property['parameters'][$lastParam])) {
                     $property['parameters'][$lastParam] = $value;
                 } elseif (is_array($property['parameters'][$lastParam])) {
                     $property['parameters'][$lastParam][] = $value;
+                } elseif ('=' === $match[0][0][0] && $property['parameters'][$lastParam] === $value) {
+                    // When a repeated parameter (VALUE=DATE;VALUE=DATE) has
+                    // the same value as the current one, then we can leave
+                    // the current parameter as it is. The values of one list
+                    // (TYPE=a,a,b) are all kept.
                 } else {
                     $property['parameters'][$lastParam] = [
                         $property['parameters'][$lastParam],
                         $value,
                     ];
                 }
+                $lastToken = self::TOKEN_PARAMVALUE;
                 continue;
             }
             if (isset($match['paramName'])) {
-                $lastParam = strtoupper($match['paramName']);
-                if (!isset($property['parameters'][$lastParam])) {
-                    $property['parameters'][$lastParam] = null;
-                }
+                $lastParam = strtoupper($match['paramName'][0]);
+                $property['parameters'][$lastParam] ??= null;
+                $lastToken = self::TOKEN_PARAMNAME;
                 continue;
             }
             if (isset($match['propValue'])) {
-                $property['value'] = $match['propValue'];
+                $property['value'] = $match['propValue'][0];
+                $lastToken = self::TOKEN_PROPVALUE;
                 continue;
             }
-            if (isset($match['name']) && $match['name']) {
-                $property['name'] = strtoupper($match['name']);
+            if (isset($match['name']) && 0 < strlen($match['name'][0])) {
+                $property['name'] = strtoupper($match['name'][0]);
+                $lastToken = self::TOKEN_PROPNAME;
                 continue;
             }
 
@@ -404,18 +722,46 @@ class MimeDir extends Parser
             // @codeCoverageIgnoreEnd
         }
 
-        if (is_null($property['value'])) {
-            $property['value'] = '';
-        }
-        if (!$property['name']) {
+        return $property;
+    }
+
+    /**
+     * Creates the property of a line from its name, parameters and value.
+     *
+     * @param array{name: ?string, parameters: array<string, mixed>, value: ?string} $property
+     *
+     * @return Property|false
+     *
+     * @throws ParseException|InvalidDataException
+     */
+    private function createPropertyFromTokens(string $line, array $property)
+    {
+        $property['value'] ??= '';
+        if (!isset($property['name']) || 0 === strlen($property['name'])) {
             if ($this->options & self::OPTION_IGNORE_INVALID_LINES) {
                 return false;
             }
             throw new ParseException('Invalid Mimedir file. Line starting at '.$this->startLine.' did not follow iCalendar/vCard conventions');
         }
 
+        // A property named BEGIN or END would be serialized as a component
+        // boundary, changing the structure of the document.
+        $nameWithoutGroup = false !== ($i = strpos($property['name'], '.')) ? \substr($property['name'], $i + 1) : $property['name'];
+        if ('' === $nameWithoutGroup) {
+            if ($this->options & self::OPTION_IGNORE_INVALID_LINES) {
+                return false;
+            }
+            throw new ParseException('Invalid Mimedir file. Line starting at '.$this->startLine.': the property name after the group is empty');
+        }
+        if ('BEGIN' === $nameWithoutGroup || 'END' === $nameWithoutGroup) {
+            if ($this->options & self::OPTION_IGNORE_INVALID_LINES) {
+                return false;
+            }
+            throw new ParseException('Invalid Mimedir file. Line starting at '.$this->startLine.': '.$nameWithoutGroup.' is not a valid property name');
+        }
+
         // vCard 2.1 states that parameters may appear without a name, and only
-        // a value. We can deduce the value based on it's name.
+        // a value. We can deduce the value based on its name.
         //
         // Our parser will get those as parameters without a value instead, so
         // we're filtering these parameters out first.
@@ -423,21 +769,68 @@ class MimeDir extends Parser
         $namelessParameters = [];
 
         foreach ($property['parameters'] as $name => $value) {
-            if (!is_null($value)) {
+            if (!\is_null($value)) {
                 $namedParameters[$name] = $value;
             } else {
                 $namelessParameters[] = $name;
             }
         }
 
-        $propObj = $this->root->createProperty($property['name'], null, $namedParameters);
-
+        // Their name is guessed before the property is created, as a
+        // nameless VALUE (";URL") selects the class and a nameless ENCODING
+        // the decoding. They are merged with a named parameter of the same
+        // name, a value it already has being skipped.
+        $guessedNames = [];
         foreach ($namelessParameters as $namelessParameter) {
-            $propObj->add(null, $namelessParameter);
+            $name = Parameter::guessParameterNameByValue($namelessParameter);
+            if ('' === $name) {
+                // Not a known value: a parameter with an empty value, as
+                // serialize() writes it (NAME=) and as it is read back.
+                $namedParameters[$namelessParameter] = '';
+                continue;
+            }
+            $guessedNames[$name] ??= !isset($namedParameters[$name]);
+            if (!isset($namedParameters[$name])) {
+                $namedParameters[$name] = $namelessParameter;
+            } elseif (!in_array($namelessParameter, (array) $namedParameters[$name], true)) {
+                $namedParameters[$name] = array_merge((array) $namedParameters[$name], [$namelessParameter]);
+            }
         }
 
-        if ('QUOTED-PRINTABLE' === strtoupper($propObj['ENCODING'])) {
-            $propObj->setQuotedPrintableValue($this->extractQuotedPrintableValue());
+        if (isset($namedParameters['VALUE']) && !is_string($namedParameters['VALUE'])) {
+            throw new ParseException('Invalid Mimedir file. Line starting at '.$this->startLine.': the VALUE parameter must have a single value');
+        }
+
+        $propObj = $this->root->createProperty($property['name'], null, $namedParameters, null, $this->startLine, $line);
+
+        foreach ($guessedNames as $name => $noName) {
+            $propObj->parameters[$name]->noName = $noName;
+        }
+
+        if (isset($propObj['ENCODING']) && 'QUOTED-PRINTABLE' === strtoupper($propObj['ENCODING'])) {
+            if ($propObj instanceof Property\Text && Document::VCARD21 === $this->root->getDocumentType()) {
+                $propObj->setQuotedPrintableValue($this->extractQuotedPrintableValue());
+            } else {
+                // Only vCard 2.1 text values are written back
+                // quoted-printable: the others keep their decoded value,
+                // without the encoding, so that serialize() escapes it as
+                // any other value.
+                unset($propObj['ENCODING']);
+                // A plain fold is not part of the value; "=" before a line
+                // feed is a soft line break, removed by the decoder.
+                $decoded = quoted_printable_decode((string) preg_replace('/(?<!=)\n/', '', $this->extractQuotedPrintableValue()));
+                if ($propObj instanceof Property\Text || $propObj instanceof Property\Binary) {
+                    $propObj->setRawMimeDirValue($decoded);
+                } else {
+                    // These classes store and write back their value as is,
+                    // so a line break would start a new line in the stored
+                    // text.
+                    if (strpbrk($decoded, "\r\n")) {
+                        throw new ParseException('Invalid Mimedir file. Line starting at '.$this->startLine.': the value of '.$propObj->name.' must not hold a line break');
+                    }
+                    $propObj->setRawMimeDirValue($decoded);
+                }
+            }
         } else {
             $charset = $this->charset;
             if (Document::VCARD21 === $this->root->getDocumentType() && isset($propObj['CHARSET'])) {
@@ -447,14 +840,16 @@ class MimeDir extends Parser
             switch (strtolower($charset)) {
                 case 'utf-8':
                     break;
-                case 'iso-8859-1':
-                    $property['value'] = utf8_encode($property['value']);
-                    break;
                 case 'windows-1252':
+                case 'iso-8859-1':
                     $property['value'] = mb_convert_encoding($property['value'], 'UTF-8', $charset);
                     break;
                 default:
                     throw new ParseException('Unsupported CHARSET: '.$propObj['CHARSET']);
+            }
+            if (!$propObj instanceof Property\Text && !$propObj instanceof Property\Binary) {
+                // These classes store and write back their value as is.
+                $property['value'] = str_replace("\r", '', $property['value']);
             }
             $propObj->setRawMimeDirValue($property['value']);
         }
@@ -463,12 +858,36 @@ class MimeDir extends Parser
     }
 
     /**
+     * Yields the tokens of a line one at a time: a list of all of them costs
+     * hundreds of bytes per token, and a parameter value can be a single comma.
+     *
+     * No alternative of the regex matches an empty string, so the offset always
+     * moves. An offset keeps the whole line as the subject, for ^ and (?<=:).
+     *
+     * Each match is yielded as preg_match returns it with PREG_OFFSET_CAPTURE:
+     * every group is a [string, offset] pair, ['', -1] when it did not match,
+     * and the trailing unmatched groups are left out. Copying out the strings
+     * cost a closure call per group of every token.
+     *
+     * @return \Generator<array<int|string, array{string, int}>>
+     */
+    private function readTokens(string $regex, string $line): \Generator
+    {
+        $offset = 0;
+        while (1 === preg_match($regex, $line, $match, PREG_OFFSET_CAPTURE, $offset)) {
+            $offset = $match[0][1] + strlen($match[0][0]);
+
+            yield $match;
+        }
+    }
+
+    /**
      * Unescapes a property value.
      *
      * vCard 2.1 says:
      *   * Semi-colons must be escaped in some property values, specifically
      *     ADR, ORG and N.
-     *   * Semi-colons must be escaped in parameter values, because semi-colons
+     *   * Semi-colons must be escaped in parameter values, because semicolons
      *     are also use to separate values.
      *   * No mention of escaping backslashes with another backslash.
      *   * newlines are not escaped either, instead QUOTED-PRINTABLE is used to
@@ -476,10 +895,10 @@ class MimeDir extends Parser
      *
      * vCard 3.0 says:
      *   * (rfc2425) Backslashes, newlines (\n or \N) and comma's must be
-     *     escaped, all time time.
-     *   * Comma's are used for delimeters in multiple values
-     *   * (rfc2426) Adds to to this that the semi-colon MUST also be escaped,
-     *     as in some properties semi-colon is used for separators.
+     *     escaped, all the time.
+     *   * Commas are used for delimiters in multiple values
+     *   * (rfc2426) Adds to this that the semicolon MUST also be escaped,
+     *     as in some properties semicolon is used for separators.
      *   * Properties using semi-colons: N, ADR, GEO, ORG
      *   * Both ADR and N's individual parts may be broken up further with a
      *     comma.
@@ -487,12 +906,12 @@ class MimeDir extends Parser
      *
      * vCard 4.0 (rfc6350) says:
      *   * Commas must be escaped.
-     *   * Semi-colons may be escaped, an unescaped semi-colon _may_ be a
+     *   * Semi-colons may be escaped, an unescaped semicolon _may_ be a
      *     delimiter, depending on the property.
      *   * Backslashes must be escaped
      *   * Newlines must be escaped as either \N or \n.
      *   * Some compound properties may contain multiple parts themselves, so a
-     *     comma within a semi-colon delimited property may also be unescaped
+     *     comma within a semicolon delimited property may also be unescaped
      *     to denote multiple parts _within_ the compound property.
      *   * Text-properties using semi-colons: N, ADR, ORG, CLIENTPIDMAP.
      *   * Text-properties using commas: NICKNAME, RELATED, CATEGORIES, PID.
@@ -501,7 +920,7 @@ class MimeDir extends Parser
      * example for GEO in Section 6.5.2 seems to violate this.
      *
      * iCalendar 2.0 (rfc5545) says:
-     *   * Commas or semi-colons may be used as delimiters, depending on the
+     *   * Commas or semicolons may be used as delimiters, depending on the
      *     property.
      *   * Commas, semi-colons, backslashes, newline (\N or \n) are always
      *     escaped, unless they are delimiters.
@@ -511,20 +930,85 @@ class MimeDir extends Parser
      *     insignificant.
      *   * Semi-colons are described as the delimiter for 'structured values'.
      *     They are specifically used in Semi-colons are used as a delimiter in
-     *     REQUEST-STATUS, RRULE, GEO and EXRULE. EXRULE is deprecated however.
+     *     REQUEST-STATUS, RRULE, GEO and EXRULE. EXRULE is deprecated, however.
      *
      * Now for the parameters
      *
-     * If delimiter is not set (null) this method will just return a string.
-     * If it's a comma or a semi-colon the string will be split on those
+     * If delimiter is not set (empty string) this method will just return a string.
+     * If it's a comma or a semicolon the string will be split on those
      * characters, and always return an array.
-     *
-     * @param string $input
-     * @param string $delimiter
      *
      * @return string|string[]
      */
-    public static function unescapeValue($input, $delimiter = ';')
+    public static function unescapeValue(string $input, string $delimiter = ';')
+    {
+        if ('' !== $delimiter && ',' !== $delimiter && ';' !== $delimiter) {
+            return self::unescapeValueSlowly($input, $delimiter);
+        }
+        // strpos() runs memchr(), unlike strcspn() or strpbrk(). Most values
+        // have no backslash and no delimiter.
+        $backslash = strpos($input, '\\');
+        $split = '' === $delimiter ? false : strpos($input, $delimiter);
+        if (false === $backslash && false === $split) {
+            return $delimiter ? [$input] : $input;
+        }
+
+        // Read left to right, as the regex of unescapeValueSlowly() does: an
+        // escaped backslash followed by "n" is a backslash then "n". A
+        // backslash before any other character stays.
+        $values = [];
+        $value = '';
+        $start = 0;
+        while (true) {
+            if (false !== $split && (false === $backslash || $split < $backslash)) {
+                $values[] = $value.substr($input, $start, $split - $start);
+                $value = '';
+                $start = $split + 1;
+                $split = strpos($input, $delimiter, $start);
+                continue;
+            }
+            if (false === $backslash) {
+                break;
+            }
+            $value .= substr($input, $start, $backslash - $start);
+            $next = $input[$backslash + 1] ?? '';
+            switch ($next) {
+                case '\\':
+                case ';':
+                case ',':
+                    $value .= $next;
+                    $start = $backslash + 2;
+                    break;
+                case 'n':
+                case 'N':
+                    $value .= "\n";
+                    $start = $backslash + 2;
+                    break;
+                default:
+                    $value .= '\\';
+                    $start = $backslash + 1;
+            }
+            if (false !== $split && $split < $start) {
+                // The delimiter was escaped.
+                $split = strpos($input, $delimiter, $start);
+            }
+            $backslash = strpos($input, '\\', $start);
+        }
+        $value .= substr($input, $start);
+        if (!$delimiter) {
+            return $value;
+        }
+        $values[] = $value;
+
+        return $values;
+    }
+
+    /**
+     * unescapeValue() for any delimiter.
+     *
+     * @return string|string[]
+     */
+    private static function unescapeValueSlowly(string $input, string $delimiter)
     {
         $regex = '#  (?: (\\\\ (?: \\\\ | N | n | ; | , ) )';
         if ($delimiter) {
@@ -574,11 +1058,11 @@ class MimeDir extends Parser
      *   * Does not mention a mechanism for this. In addition, double quotes
      *     are never used to wrap values.
      *   * This means that parameters can simply not contain colons or
-     *     semi-colons.
+     *     semicolons.
      *
      * vCard 3.0 (rfc2425, rfc2426):
      *   * Parameters _may_ be surrounded by double quotes.
-     *   * If this is not the case, semi-colon, colon and comma may simply not
+     *   * If this is not the case, semicolon, colon and comma may simply not
      *     occur (the comma used for multiple parameter values though).
      *   * If it is surrounded by double-quotes, it may simply not contain
      *     double-quotes.
@@ -596,29 +1080,21 @@ class MimeDir extends Parser
      *   * New-line is encoded as ^n
      *   * ^ is encoded as ^^.
      *   * " is encoded as ^'
-     *
-     * @param string $input
      */
-    private function unescapeParam($input)
+    private function unescapeParam(string $input): string
     {
-        return
-            preg_replace_callback(
-                '#(\^(\^|n|\'))#',
-                function ($matches) {
-                    switch ($matches[2]) {
-                        case 'n':
-                            return "\n";
-                        case '^':
-                            return '^';
-                        case '\'':
-                            return '"';
+        // Almost no value has an escape or a carriage return.
+        if (false === strpbrk($input, "^\r")) {
+            return $input;
+        }
 
-                    // @codeCoverageIgnoreStart
-                    }
-                    // @codeCoverageIgnoreEnd
-                },
-                $input
-            );
+        // The property class is chosen from these values, before the
+        // Parameter is created: a bare carriage return is dropped here too,
+        // so that the class matches the value that is stored.
+        //
+        // strtr() goes left to right and does not rescan what it wrote, so
+        // "^^n" gives "^n", and a ^ before any other character stays.
+        return strtr(str_replace("\r", '', $input), ['^^' => '^', '^n' => "\n", "^'" => '"']);
     }
 
     /**
@@ -629,9 +1105,10 @@ class MimeDir extends Parser
      *
      * This method does not do any decoding.
      *
-     * @return string
+     * @throws EofException
+     * @throws ParseException
      */
-    private function extractQuotedPrintableValue()
+    private function extractQuotedPrintableValue(): string
     {
         // We need to parse the raw line again to get the start of the value.
         //
@@ -644,22 +1121,24 @@ class MimeDir extends Parser
             (.*)$
         /xs';
 
-        preg_match($regex, $this->rawLine, $matches);
+        if (!preg_match($regex, $this->getRawLine(), $matches)) {
+            throw new ParseException('Invalid Mimedir file. Line starting at '.$this->startLine.': could not read the quoted-printable value');
+        }
 
         $value = $matches[1];
         // Removing the first whitespace character from every line. Kind of
         // like unfolding, but we keep the newline.
         $value = str_replace("\n ", "\n", $value);
 
-        // Microsoft products don't always correctly fold lines, they may be
+        // Microsoft's products don't always correctly fold lines, they may be
         // missing a whitespace. So if 'forgiving' is turned on, we will take
         // those as well.
         if ($this->options & self::OPTION_FORGIVING) {
-            while ('=' === substr($value, -1)) {
+            while (str_ends_with($value, '=') && null !== $this->lineBuffer) {
                 // Reading the line
                 $this->readLine();
                 // Grabbing the raw form
-                $value .= "\n".$this->rawLine;
+                $value .= "\n".$this->getRawLine();
             }
         }
 
