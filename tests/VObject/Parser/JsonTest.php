@@ -805,6 +805,22 @@ VCF;
         self::assertSame(['De', 'J', '0.1234567890123456', '', ''], $card->N->jsonSerialize()[3]);
     }
 
+    public function testNumberInParameterValueKeepsItsText(): void
+    {
+        $card = VObject\Reader::readJson(
+            '["vcard",[["version",{},"text","4.0"],["fn",{},"text","J"],'
+            .'["note",{"x-a":0.1234567890123456,"x-b":1e20,"x-c":false,"x-d":[7,true,"s"]},"text","n"]]]'
+        );
+        $reread = VObject\Reader::read($card->serialize());
+
+        self::assertSame('0.1234567890123456', (string) $reread->NOTE['X-A']);
+        self::assertSame('1.0e+20', (string) $reread->NOTE['X-B']);
+        self::assertSame('false', (string) $reread->NOTE['X-C']);
+        self::assertSame(['7', 'true', 's'], $card->NOTE['X-D']->getParts());
+        // The tree holds the text that is stored.
+        self::assertSame((array) $reread->NOTE->jsonSerialize()[1], (array) $card->NOTE->jsonSerialize()[1]);
+    }
+
     /**
      * A jCal VEVENT holding an x-a nested $depth times.
      */
