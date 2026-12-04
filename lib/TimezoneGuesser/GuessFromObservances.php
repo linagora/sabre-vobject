@@ -7,6 +7,7 @@ namespace Sabre\VObject\TimezoneGuesser;
 use Sabre\VObject\Component;
 use Sabre\VObject\Component\VTimeZone;
 use Sabre\VObject\Property;
+use Sabre\VObject\Property\ICalendar\Recur;
 
 /**
  * Builds a time zone from the STANDARD and DAYLIGHT observances of a
@@ -268,11 +269,16 @@ class GuessFromObservances implements TimezoneGuesser
 
         $rdates = [];
         foreach ($observance->select('RDATE') as $rdate) {
-            if (!$rdate instanceof Property) {
+            // RDATE;VALUE=RECUR is a Recur, whose parts are the rule's
+            // name => value pairs (a list is an array): not dates.
+            if (!$rdate instanceof Property || $rdate instanceof Recur) {
                 continue;
             }
             foreach ($rdate->getParts() as $value) {
-                $parsed = $this->parseLocal((string) $value);
+                if (!is_string($value)) {
+                    continue;
+                }
+                $parsed = $this->parseLocal($value);
                 if (null !== $parsed) {
                     $rdates[] = self::gmTimestamp(...$parsed);
                 }
