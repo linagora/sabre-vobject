@@ -1803,4 +1803,61 @@ VCF;
             self::assertFalse(isset($output->{'X-ADDRESSBOOKSERVER-MEMBER'}['VALUE']));
         }
     }
+
+    public function testConvertKindWithUriValueTypeIsText(): void
+    {
+        $input = <<<VCF
+BEGIN:VCARD
+VERSION:3.0
+UID:foo
+FN:Team
+KIND;VALUE=uri:group
+END:VCARD
+
+VCF;
+        $four = Reader::read($input)->convert(Document::VCARD40);
+
+        // RFC 6350 section 6.1.4: KIND is a single text value.
+        self::assertInstanceOf(Property\Text::class, $four->KIND);
+        self::assertArrayNotHasKey('VALUE', $four->KIND->parameters());
+        self::assertSame('group', (string) $four->KIND);
+
+        // 4 -> 3 -> 4 is stable.
+        $again = $four->convert(Document::VCARD30)->convert(Document::VCARD40);
+        self::assertSame($four->KIND::class, $again->KIND::class);
+        self::assertSame(strtolower((string) $four->KIND), strtolower((string) $again->KIND));
+    }
+
+    public function testConvertMultiValuedKindKeepsItsValues(): void
+    {
+        $input = <<<VCF
+BEGIN:VCARD
+VERSION:3.0
+UID:foo
+FN:x
+KIND:a,b\;c
+END:VCARD
+
+VCF;
+        $vcard = Reader::read($input);
+        self::assertSame(['a', 'b;c'], $vcard->KIND->getParts());
+
+        $four = $vcard->convert(Document::VCARD40);
+
+        self::assertSame(['a', 'b;c'], $four->KIND->getParts());
+        self::assertStringContainsString("KIND:a,b\;c\r\n", $four->serialize());
+
+        $again = Reader::read(str_replace('VERSION:3.0', 'VERSION:4.0', $input))->convert(Document::VCARD30)->convert(Document::VCARD40);
+        self::assertSame(['a', 'b;c'], $again->KIND->getParts());
+    }
+
+    public function testConvertBinaryKindStaysADataUri(): void
+    {
+        $vcard = Reader::read("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:x\r\nKIND;VALUE=BINARY;ENCODING=b:AAEC/w==\r\nEND:VCARD\r\n");
+
+        $four = $vcard->convert(Document::VCARD40);
+
+        self::assertInstanceOf(Property\Uri::class, $four->KIND);
+        self::assertSame('data:application/octet-stream;base64,AAEC/w==', $four->KIND->getValue());
+    }
 }

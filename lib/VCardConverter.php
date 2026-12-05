@@ -302,6 +302,16 @@ class VCardConverter
                     if (self::hasValue($output, 'KIND', (string) $property->getValue(), true)) {
                         return;
                     }
+                    // KIND is a single text value (RFC 6350 section 6.1.4):
+                    // a known VALUE such as URI is not kept, as for the KIND
+                    // built from the Apple extensions, which vCard 3.0 gives
+                    // back as text. From the parts: getValue() of several
+                    // parts is their escaped raw text. A binary KIND has no
+                    // text: it stays the data: URI built above.
+                    if (!$property instanceof Binary) {
+                        $newProperty = $output->createProperty('KIND', $property->getParts());
+                        unset($parameters['VALUE']);
+                    }
                     if (isset($output->KIND)) {
                         $newProperty->name = 'X-KIND';
                     }
