@@ -2,6 +2,7 @@
 
 namespace Sabre\VObject\ITip;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use Sabre\VObject\Version;
 
 class BrokerDeleteEventTest extends BrokerTester
@@ -452,5 +453,41 @@ ICS;
 
         self::assertCount(1, $messages);
         self::assertSame('20260107T100000Z', (string) $messages[0]->message->VEVENT->{'RECURRENCE-ID'});
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function maximalSequences(): array
+    {
+        return [
+            'PHP_INT_MAX' => ['9223372036854775807'],
+            'larger' => ['99999999999999999999'],
+            'larger, as text' => ['99999999999999999999', ';VALUE=TEXT'],
+        ];
+    }
+
+    #[DataProvider('maximalSequences')]
+    public function testOrganizerDeleteWithMaximalSequence(string $sequence, string $parameters = ''): void
+    {
+        $old = <<<ICS
+BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:foobar
+DTSTART:20351005T090000Z
+SEQUENCE$parameters:$sequence
+ORGANIZER:mailto:strunk@example.org
+ATTENDEE:mailto:one@example.org
+END:VEVENT
+END:VCALENDAR
+ICS;
+        $broker = new Broker();
+        $messages = $broker->parseEvent(null, ['mailto:strunk@example.org'], $old);
+
+        self::assertCount(1, $messages);
+        self::assertSame('CANCEL', $messages[0]->method);
+        self::assertSame(PHP_INT_MAX, $messages[0]->sequence);
+        self::assertSame((string) PHP_INT_MAX, (string) $messages[0]->message->VEVENT->SEQUENCE);
     }
 }
