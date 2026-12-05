@@ -407,6 +407,51 @@ class RRuleIterator implements \Iterator
     }
 
     /**
+     * In the hour walk of nextHour(), moves currentDate to the last hour of
+     * the day $days later, at the minutes and seconds of DTSTART: the caller
+     * found that no day until then can match, so their hours need not be
+     * visited one by one. The walk goes on from there as it would have.
+     * Nothing moves, and false is returned, when that hour does not exist
+     * once on that day or is not later (a summer time change at 23:00, or
+     * the later one of a 23:00 that occurs twice), or when the days skipped
+     * hold a time zone transition: one at 23:00 (America/Scoresbysund since
+     * 2024) shifts the days the walk reaches with INTERVAL.
+     */
+    private function skipToLastHourOfDay(int $days = 0): bool
+    {
+        $this->startMinuteSecond ??= (int) $this->startDate->format('i') * 60 + (int) $this->startDate->format('s');
+        // currentDate may be a mutable DateTime: work on copies.
+        $last = (clone $this->currentDate)
+            ->setDate((int) $this->currentDate->format('Y'), (int) $this->currentDate->format('n'), (int) $this->currentDate->format('j') + $days)
+            ->setTime(23, intdiv($this->startMinuteSecond, 60), $this->startMinuteSecond % 60);
+        if ($last->getTimestamp() <= $this->currentDate->getTimestamp()
+            || '23' !== $last->format('G')
+            || $last->format('Y-m-d') !== (clone $this->currentDate)->modify('+'.$days.' days')->format('Y-m-d')) {
+            return false;
+        }
+        if ($days > 0) {
+            $transitions = $this->currentDate->getTimezone()->getTransitions($this->currentDate->getTimestamp(), $last->getTimestamp());
+            if (false !== $transitions && count($transitions) > 1) {
+                return false;
+            }
+        }
+        $this->currentDate = $last;
+
+        return true;
+    }
+
+    /**
+     * The number of days from currentDate to the last day of its month that
+     * steps of INTERVAL days reach.
+     */
+    private function daysToLastStepOfMonth(): int
+    {
+        $left = (int) $this->currentDate->format('t') - (int) $this->currentDate->format('j');
+
+        return $left - $left % $this->interval;
+    }
+
+    /**
      * Advances currentDate by the interval.
      * The time is set from the original startDate.
      * If the recurrence is on a day when summer time started, then the
@@ -551,9 +596,41 @@ class RRuleIterator implements \Iterator
                 }
 
                 $this->nextHour();
+
+                // A day that BYDAY or BYMONTH rejects has no matching hour,
+                // and a month that BYMONTH rejects no matching day: skip
+                // them instead of walking their hours (BYMONTH=2;BYDAY=MO
+                // would otherwise walk some 2000 hours per instance). The
+                // days skipped count as the walk would have counted them.
+                if ($this->byMonth && !in_array((int) $this->currentDate->format('n'), $recurrenceMonths, true)) {
+                    $days = $this->daysToLastStepOfMonth();
+                    if ($this->skipToLastHourOfDay($days)) {
+                        $emptyDays += intdiv($days, $this->interval);
+                    } else {
+                        $this->skipToLastHourOfDay();
+                    }
+                } elseif ($this->byDay && !in_array((int) $this->currentDate->format('w'), $recurrenceDays, true)) {
+                    $this->skipToLastHourOfDay();
+                }
             } else {
                 $this->advanceTheDate('+'.$this->interval.' days');
                 ++$emptyDays;
+
+                // A month that BYMONTH rejects has no matching day: go to
+                // the last of its days the interval reaches in one step.
+                // Not across a time zone transition: a step that lands on a
+                // missing local time moves the days the walk reaches.
+                if ($this->byMonth && !in_array((int) $this->currentDate->format('n'), $recurrenceMonths, true)) {
+                    $days = $this->daysToLastStepOfMonth();
+                    if ($days > 0) {
+                        $target = (clone $this->currentDate)->modify('+'.$days.' days '.$this->startTime());
+                        $transitions = $this->currentDate->getTimezone()->getTransitions($this->currentDate->getTimestamp(), $target->getTimestamp());
+                        if (false === $transitions || count($transitions) <= 1) {
+                            $this->currentDate = $target;
+                            $emptyDays += intdiv($days, $this->interval);
+                        }
+                    }
+                }
             }
 
             // Current month of the year
@@ -629,6 +706,12 @@ class RRuleIterator implements \Iterator
                 if ((int) $this->currentDate->format('w') !== $firstDay) {
                     $this->currentDate = $this->currentDate->modify('last '.$this->dayNames[$this->dayMap[$this->weekStart]]);
                 }
+            }
+
+            // A day that BYDAY rejects has no matching hour: go on to the
+            // next day without walking its hours.
+            if ($this->byHour && !in_array($currentDay, $recurrenceDays, true)) {
+                $this->skipToLastHourOfDay();
             }
 
             if ($this->isPastUpperLimit()) {

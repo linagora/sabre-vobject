@@ -2561,4 +2561,55 @@ class RRuleIteratorTest extends TestCase
             ],
         );
     }
+
+    public function testDailyByHourSkipsTheDaysAndMonthsThatCannotMatch(): void
+    {
+        $this->parse(
+            'FREQ=DAILY;BYMONTH=2;BYDAY=MO;BYHOUR=0;COUNT=6',
+            '1200-02-07 00:00:00',
+            [
+                '1200-02-07 00:00:00',
+                '1200-02-14 00:00:00',
+                '1200-02-21 00:00:00',
+                '1200-02-28 00:00:00',
+                '1201-02-05 00:00:00',
+                '1201-02-12 00:00:00',
+            ],
+        );
+    }
+
+    public function testDailyByHourIntervalAcrossATransitionAt23(): void
+    {
+        // On 2025-03-29 the clock goes from 23:00 to 00:00: the hour walk
+        // misses 23:00, and the days it reaches with INTERVAL=2 shift by
+        // one. Skipping the months BYMONTH rejects keeps that shift.
+        $this->parse(
+            'FREQ=DAILY;INTERVAL=2;BYMONTH=6,12;BYHOUR=8;COUNT=3',
+            '2025-01-06 02:45:00',
+            [
+                '2025-01-06 02:45:00',
+                '2025-06-02 08:45:00',
+                '2025-06-04 08:45:00',
+            ],
+            null,
+            'America/Scoresbysund',
+        );
+    }
+
+    public function testDailyIntervalAcrossATransitionAt23(): void
+    {
+        // On 2033-03-26 23:15 does not exist: the step lands on 00:15 the
+        // next day, and the later days shift by one. Skipping the months
+        // BYMONTH rejects keeps that shift.
+        $this->parse(
+            'FREQ=DAILY;INTERVAL=3;BYMONTH=2',
+            '2031-01-12 23:15:00',
+            [
+                '2034-02-02 23:15:00',
+                '2034-02-05 23:15:00',
+            ],
+            '2034-01-01 00:00:00',
+            'America/Godthab',
+        );
+    }
 }
