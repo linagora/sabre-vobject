@@ -173,6 +173,16 @@ class EventIterator implements \Iterator
             }
         }
 
+        if ($this->allDay) {
+            // The instances of an all-day event are days: so are the
+            // instances a RECURRENCE-ID or EXDATE with a time takes out.
+            $days = [];
+            foreach (array_keys($this->exceptions) as $timestamp) {
+                $days[(new \DateTimeImmutable('@'.$timestamp))->setTimezone($this->timeZone)->setTime(0, 0)->getTimestamp()] = true;
+            }
+            $this->exceptions = $days;
+        }
+
         // The duration of an all-day event is a number of whole days. It is
         // measured in UTC, so that a change of UTC offset in the reference
         // timezone does not shorten or lengthen it.

@@ -1557,4 +1557,35 @@ ICS);
         $this->expectException(\InvalidArgumentException::class);
         new EventIterator($calendar, 'todo');
     }
+
+    /**
+     * An override of an all-day event replaces its day, even when its
+     * RECURRENCE-ID has a time, as do the instants of a sub-daily rule.
+     */
+    public function testAllDayOverrideWithATimedRecurrenceIdReplacesItsDay(): void
+    {
+        $vcal = Reader::read(<<<ICS
+BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:a
+DTSTART;VALUE=DATE:20260115
+RRULE:FREQ=HOURLY;COUNT=48
+EXDATE:20260116T050000Z
+END:VEVENT
+BEGIN:VEVENT
+UID:a
+RECURRENCE-ID:20260115T100000Z
+DTSTART;VALUE=DATE:20260120
+END:VEVENT
+END:VCALENDAR
+ICS);
+        $it = new EventIterator($vcal, 'a');
+        $result = [];
+        foreach ($it as $start) {
+            $result[] = $start->format('Y-m-d');
+        }
+
+        self::assertSame(['2026-01-20'], $result);
+    }
 }
