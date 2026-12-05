@@ -1803,4 +1803,28 @@ VCF;
             self::assertFalse(isset($output->{'X-ADDRESSBOOKSERVER-MEMBER'}['VALUE']));
         }
     }
+
+    public function testConvertKindWithUriValueTypeIsText(): void
+    {
+        $input = <<<VCF
+BEGIN:VCARD
+VERSION:3.0
+UID:foo
+FN:Team
+KIND;VALUE=uri:group
+END:VCARD
+
+VCF;
+        $four = Reader::read($input)->convert(Document::VCARD40);
+
+        // RFC 6350 section 6.1.4: KIND is a single text value.
+        self::assertInstanceOf(Property\Text::class, $four->KIND);
+        self::assertArrayNotHasKey('VALUE', $four->KIND->parameters());
+        self::assertSame('group', (string) $four->KIND);
+
+        // 4 -> 3 -> 4 is stable.
+        $again = $four->convert(Document::VCARD30)->convert(Document::VCARD40);
+        self::assertSame($four->KIND::class, $again->KIND::class);
+        self::assertSame(strtolower((string) $four->KIND), strtolower((string) $again->KIND));
+    }
 }
