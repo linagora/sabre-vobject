@@ -255,8 +255,11 @@ class Broker
                 // This is an organizer deleting the event.
                 $eventInfo['attendees'] = [];
                 // Increasing the sequence, but only if the organizer deleted
-                // the event.
-                ++$eventInfo['sequence'];
+                // the event. It stays at PHP_INT_MAX: past it, PHP makes it a
+                // float, which Message::$sequence refuses.
+                if ($eventInfo['sequence'] < PHP_INT_MAX) {
+                    ++$eventInfo['sequence'];
+                }
             } else {
                 // This is an attendee deleting the event.
                 foreach ($eventInfo['attendees'] as $key => $attendee) {
@@ -1224,7 +1227,10 @@ class Broker
                         'SERVER';
             }
             if (is_null($sequence) && isset($vevent->SEQUENCE)) {
-                $sequence = $vevent->SEQUENCE->getValue();
+                // An integer whatever the value type: VALUE=TEXT gives a
+                // string, and one that is not a number counts as 0, the
+                // default sequence, instead of a TypeError.
+                $sequence = (int) $vevent->SEQUENCE->getValue();
             }
             $recurId = isset($vevent->{'RECURRENCE-ID'}) ? $vevent->{'RECURRENCE-ID'}->getValue() : 'master';
             if (is_null($timezone)) {
