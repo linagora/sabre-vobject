@@ -1321,4 +1321,39 @@ ICS;
         }
         self::assertSame('20260105T100000Z/20260105T110000Z', (string) $result->VFREEBUSY->FREEBUSY);
     }
+
+    public function testAllDayEventWithHourlyRuleIsBusyForItsDaysOnly(): void
+    {
+        $blob = <<<ICS
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//test//EN
+BEGIN:VEVENT
+UID:a
+DTSTAMP:20260101T000000Z
+DTSTART;VALUE=DATE:20260115
+RRULE:FREQ=HOURLY;COUNT=24
+END:VEVENT
+END:VCALENDAR
+ICS;
+        $utc = new \DateTimeZone('UTC');
+        $generator = new FreeBusyGenerator(
+            new \DateTimeImmutable('20260101T000000Z'),
+            new \DateTimeImmutable('20260201T000000Z'),
+            [Reader::read($blob)],
+            $utc
+        );
+        $freebusy = $generator->getResult()->VFREEBUSY->FREEBUSY;
+
+        // the instances are all on 2026-01-15: one day of busy time
+        self::assertSame('20260115T000000Z/20260116T000000Z', (string) $freebusy);
+
+        // and expand() agrees: one all-day instance, not 24 copies of it
+        $expanded = Reader::read($blob)->expand(
+            new \DateTimeImmutable('20260101T000000Z'),
+            new \DateTimeImmutable('20260201T000000Z'),
+            $utc
+        );
+        self::assertCount(1, $expanded->select('VEVENT'));
+    }
 }

@@ -737,7 +737,7 @@ class EventIterator implements \Iterator
     #[\ReturnTypeWillChange]
     public function valid(): bool
     {
-        if ($this->counter > Settings::$maxRecurrences && -1 !== Settings::$maxRecurrences) {
+        if ($this->counter + $this->skippedInstants > Settings::$maxRecurrences && -1 !== Settings::$maxRecurrences) {
             throw new MaxInstancesExceededException('Recurring events are only allowed to generate '.Settings::$maxRecurrences);
         }
 
@@ -762,6 +762,8 @@ class EventIterator implements \Iterator
         }
         krsort($index);
         $this->counter = 0;
+        $this->skippedInstants = 0;
+        $this->lastRecurTimestamp = null;
         $this->overriddenEventsIndex = $index;
         $this->currentOverriddenEvent = null;
 
@@ -774,7 +776,7 @@ class EventIterator implements \Iterator
     /**
      * Advances the iterator with one step.
      *
-     * @throws InvalidDataException
+     * @throws InvalidDataException|MaxInstancesExceededException
      */
     #[\ReturnTypeWillChange]
     public function next(): void
@@ -789,14 +791,33 @@ class EventIterator implements \Iterator
             // We need to ask rruleparser for the next date.
             // We need to do this until we find a date that's not in the
             // exception list.
-            do {
+            while (true) {
                 if (!$this->recurIterator->valid()) {
                     $nextDate = null;
                     break;
                 }
                 $nextDate = $this->recurIterator->current();
                 $this->recurIterator->next();
-            } while (isset($this->exceptions[$nextDate->getTimeStamp()]));
+                if ($this->allDay) {
+                    // An instance of an all-day event is a day (RFC 5545
+                    // section 3.8.5.3), as getEventObject() writes it: a
+                    // sub-daily rule (FREQ=HOURLY) yields each of its days
+                    // once. The instants skipped count toward the limit
+                    // on instances, so that the work stays bounded by it.
+                    $nextDate = (clone $nextDate)->setTime(0, 0);
+                    if (null !== $this->lastRecurTimestamp && $nextDate->getTimestamp() <= $this->lastRecurTimestamp) {
+                        ++$this->skippedInstants;
+                        if ($this->counter + $this->skippedInstants > Settings::$maxRecurrences && -1 !== Settings::$maxRecurrences) {
+                            throw new MaxInstancesExceededException('Recurring events are only allowed to generate '.Settings::$maxRecurrences);
+                        }
+                        continue;
+                    }
+                    $this->lastRecurTimestamp = $nextDate->getTimestamp();
+                }
+                if (!isset($this->exceptions[$nextDate->getTimeStamp()])) {
+                    break;
+                }
+            }
         }
 
         // $nextDate now contains what rrule thinks is the next one, but an
@@ -904,6 +925,18 @@ class EventIterator implements \Iterator
      * Internal event counter.
      */
     protected int $counter = 0;
+
+    /**
+     * The instants of the recurrence an all-day event skips because they
+     * fall on the day of the previous one: they count toward
+     * Settings::$maxRecurrences.
+     */
+    private int $skippedInstants = 0;
+
+    /**
+     * The day of the last instant of the recurrence an all-day event took.
+     */
+    private ?int $lastRecurTimestamp = null;
 
     /**
      * The very start of the iteration process.
