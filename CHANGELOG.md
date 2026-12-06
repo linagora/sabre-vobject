@@ -1023,6 +1023,7 @@ This release supports PHP 8.2 and up.
 * `ITip\Broker::processMessage()` now throws `ITipException` for a REQUEST or CANCEL not sent by the organizer of the stored event, and for a REPLY from someone who is not an attendee. Callers (for instance sabre/dav schedulers) must handle it.
 * Malformed input is now reported with the documented exceptions (`InvalidDataException`, `ParseException`) instead of PHP errors. A CalDAV or CardDAV server should answer a 4xx for them, not a 500.
 * Stricter validation: `validate()` now reports invalid RRULEs, DURATION and TRIGGER values, `VALUE` types that do not fit a property, nonexistent dates (`20260231`), hour 24, control characters, an empty UID and similar values. Objects already stored with such values may be refused when they are read again.
+* Components nested more than 16 levels below the root are now refused by the iCalendar, vCard, jCal and xCal parsers (#258). Objects already stored with deeper nesting may be refused when they are read again.
 
 ### Added
 * Broker handles an iTIP message that contains only an updated occurrence (#365), and a CANCEL of a single recurrence instance
@@ -1044,6 +1045,7 @@ This release supports PHP 8.2 and up.
 * Parsing is faster: TZID lookups, DATE-TIME parsing in time zones with repeated hours, and the reading of properties and parameter values are cheaper
 * DATE-TIME validation, jCal export, `expand()` and the conversion of vCards with many anniversaries or KIND lines are faster
 * Documents with many custom VTIMEZONEs or many duplicated TZIDs are expanded much faster (#241); the VTIMEZONE lookup is refreshed when a VTIMEZONE or its TZID changes
+* Parsing a calendar given as a string, reading lines without parameters, unescaping values, resolving known TZIDs and `expand()` of long series are faster again
 
 ### Fixed
 * YEARLY RRULE with BYMONTH when DTSTART is in another month starts at the first valid date
@@ -1055,9 +1057,12 @@ This release supports PHP 8.2 and up.
 * iTIP: an EXDATE in another time zone declines the right instance; an empty PARTSTAT reads as NEEDS-ACTION; `DTSTART` of a wrong type is rejected
 * iTIP: a DATE EXDATE on a DATE-TIME series no longer sends a DECLINED REPLY for an instance that does not exist
 * iTIP: a DATE-TIME EXDATE on an all-day series declines the matching DATE instance, and no instance that does not exist
+* iTIP: an organizer deleting an event whose SEQUENCE is at the integer maximum no longer fails with a `TypeError` (a 500 and no CANCEL sent)
 * Recurrence: no extra monthly occurrence at an UNTIL on a skipped day; instances at a repeated local time use their first occurrence (RFC 5545 3.3.5)
 * Recurrence: instance ends keep their exact duration across DST changes; an end before the start is taken as the start; overrides use their own DURATION and drop their recurrence properties
 * Recurrence: RDATE instances are yielded in chronological order, resolved in their own time zone, accept PERIOD values, and are all-day for an all-day event (#144)
+* Recurrence: an RDATE PERIOD gives its instance the end of the period, so `expand()`, time-range queries and free-busy use the whole period; a period ending past year 9999 ends in 9999 (#253)
+* Recurrence: an all-day event with an HOURLY, MINUTELY or SECONDLY RRULE yields each of its days once, instead of one instance per instant with the same RECURRENCE-ID and free-busy extending a day too far
 * Recurrence: an override-only object yields every override, and a master without RRULE is expanded with its overrides
 * Recurrence: `expand()` keeps the instances of every master sharing a UID, returns no end before the start (#135), and selects non-recurring events in the reference time zone
 * Recurrence: `EventIterator` by UID only reads the VEVENTs with that UID, so a VFREEBUSY or VTODO sharing the UID of a recurring event no longer makes free-busy queries fail with a `TypeError`; a UID with no event is refused
@@ -1068,6 +1073,7 @@ This release supports PHP 8.2 and up.
 * Dates and time zones: nonexistent dates, hour 24, empty or overflowing values and a DATE-TIME holding a duration throw `InvalidDataException`; a TZID on a DATE value no longer changes the reference zone
 * Time zones: `GMT+hhmm` and `+hh:mm` TZIDs resolve correctly; an unknown TZID follows the rules of its VTIMEZONE; offsets with seconds are supported; a non-numeric X-MICROSOFT-CDO-TZID is not read as a CDO id (#155)
 * Time zones: a custom VTIMEZONE whose observances start in years 0024-0069 is no longer read as 2024-2069; a known TZID name (Windows, Exchange, Lotus, IANA) follows a VTIMEZONE that contradicts its zone
+* Time zones: a VTIMEZONE with an `RDATE;VALUE=RECUR` no longer raises "Array to string conversion" (#259)
 * A cloned document is the root of its own nodes
 * A property named like a component (`VFREEBUSY:x`, `VEVENT:x`) is no longer taken for one: free-busy keeps the busy time of the real components, and the Broker is not confused by it
 * Free-busy: overrides, RDATE-only events and recurring AVAILABLE are counted; STATUS and TRANSP are read per instance (#125); malformed VFREEBUSY, empty or inverted intervals and AVAILABLE without DTSTART, DTEND or DURATION are ignored (#77)
@@ -1080,9 +1086,11 @@ This release supports PHP 8.2 and up.
 * Parser: properties named BEGIN or END, nested VCALENDAR/VCARD and a multi-valued VALUE parameter are rejected; nameless parameters are resolved before the property is created
 * Text: N and ADR components are read back as lists; the groups `0` and empty are kept; `"\,"` is unescaped in URL values (#69); an empty name is rejected
 * Time: a TIME with a dash after the hour (`10-`) or a lone `-` is now invalid
+* A UTC-OFFSET with a trailing line feed is now invalid, so the jCal served agrees with the stored iCalendar
 * jCal/jCard: malformed shapes, invalid names, line breaks, empty lists, a lone null, booleans for non-BOOLEAN values, non-finite numbers and values a property cannot hold are refused with a `ParseException` (#34, #91, #136, #151, #192)
 * jCal/jCard: a BOOLEAN given as a string keeps its meaning (#185); an UNKNOWN value round-trips; a parameter named GROUP, an empty group and sub-components of a vCard no longer break the export (#137)
 * jCal/jCard: a null group is refused; a null inside a value list is read as an empty value, so the round trip is stable; a date-and-or-time property with several values is refused; a URI property with a structured name (such as GENDER) is exported as one value that can be read back
+* jCal/jCard: a number in a text value keeps all its digits instead of being rounded to 14, and a number or boolean parameter value is stored as its JSON text (#260)
 * jCal: a UTC `Z` is decided per value, an unresolved TZID is exported without `Z`, an RRULE UNTIL that is a DATE stays a DATE, and VALUE is not added for the default type
 * Validation: repaired property names are checked before the property is validated (#139); duplicated required properties are not repaired by a copy; an empty UID, invalid DUE, DURATION, TRIGGER, RRULE, UTC-OFFSET, PERIOD, FLOAT, TIMESTAMP and non-UTF-8 parameter values, and every control character are reported (#153)
 * Validation: an RRULE removed for lacking FREQ no longer makes a PUT fail for its other problems (#193)
@@ -1093,6 +1101,7 @@ This release supports PHP 8.2 and up.
 * vCard 3.0 conversion: a property preferred twice (`PREF=1;TYPE=PREF`) stays preferred once through a round trip; a native ANNIVERSARY is no longer replaced by its X-ANNIVERSARY twin; a yearless date with its own X-APPLE-OMIT-YEAR gets it once
 * vCard 4.0 conversion: a native ANNIVERSARY of another type (for instance a URI) becomes a date or a text (#206)
 * vCard 4.0 conversion: a text anniversary loses X-APPLE-OMIT-YEAR; the labelled anniversary is compared without its omitted year; a vCard 3 `--MM-DD` date is written `--MMDD`
+* vCard conversion: KIND is always text whatever its VALUE (RFC 6350), and an unknown VALUE is dropped when X-ADDRESSBOOKSERVER-KIND, X-ABSHOWAS or MEMBER extensions are mapped, so a card is stable across 4 -> 3 -> 4
 * vCard dates and times: extended-format `HH:MM`, TIMESTAMP, and values with a missing field are read and written correctly (#131, #132, #194)
 * A vCard 2.1 with N or ADR lists serializes without "Array to string" (#141)
 
@@ -1102,7 +1111,9 @@ This release supports PHP 8.2 and up.
 * A REPLY carrying thousands of RECURRENCE-IDs no longer holds a worker for minutes: the series is expanded once for all of them
 * jCal/jCard names and values can no longer inject properties or break the stored object with CR/LF or other separators
 * Parsing and serializing no longer exhaust memory or CPU on crafted input: parameter tokens are read one at a time, parameter value lists serialize in linear time, and RRULE scans stop after a 400-year cycle
+* Deeply nested components (hundreds of levels) can no longer exhaust the call stack while parsing, be cloned into attendees' calendars by the iTIP broker, or make every jCal REPORT of a calendar fail (#258)
 * A VALARM with a huge REPEAT and an RRULE with a huge INTERVAL or a SECONDLY AVAILABLE no longer stall time-range and free-busy requests
+* A DAILY or WEEKLY RRULE with BYHOUR that rarely matches (such as `FREQ=DAILY;BYMONTH=2;BYDAY=MO;BYHOUR=0`) no longer takes tens of seconds to expand
 * Free-busy queries no longer take minutes on many periods: they are merged in one sorted sweep (#240)
 * Objects with very many distinct property names, duplicated properties or components, or lines producing validation messages no longer take quadratic time in `children()`, `validate()` and `serialize()` (GHSA-8v65-xfmf-c3gh, GHSA-jp8w-jw4j-9c9c, GHSA-pprh-h9rw-g24w)
 * An RRULE with many repeated BYDAY, BYMONTHDAY, BYYEARDAY, BYWEEKNO, BYHOUR, BYMONTH or BYSETPOS values no longer takes minutes to expand (GHSA-m9jg-px86-5x7m)
