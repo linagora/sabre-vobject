@@ -78,6 +78,12 @@ class MimeDir extends Parser
     private const FORGIVING_NAME_CHARS = self::NAME_CHARS.'_/';
 
     /**
+     * The characters of a parameter name, as the tokenizing regex reads them
+     * case-insensitively.
+     */
+    private const PARAM_NAME_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-';
+
+    /**
      * Root component.
      */
     protected ?Document $root = null;
@@ -586,10 +592,114 @@ class MimeDir extends Parser
                 'value' => \substr($line, $nameLength + 1),
             ];
         } else {
-            $property = $this->tokenizeProperty($line, self::$tokenRegex[$forgiving] ??= self::buildTokenRegex($forgiving));
+            $property = $this->scanProperty($line, $nameLength)
+                ?? $this->tokenizeProperty($line, self::$tokenRegex[$forgiving] ??= self::buildTokenRegex($forgiving));
         }
 
         return $this->createPropertyFromTokens($line, $property);
+    }
+
+    /**
+     * Reads a well-formed line with parameters (DTSTART;TZID=...:...,
+     * ATTENDEE;CN=...;PARTSTAT=...:...) with string functions, as the
+     * tokenizing regex would read it.
+     *
+     * Each step checks what the regex requires at that point. Any line that
+     * the regex would read in another way (an empty or unterminated quoted
+     * value, a value not followed by ; : or ,, a line feed, a parameter name
+     * with another character...) gives null, and goes through
+     * tokenizeProperty(): the regex skips the characters it cannot match,
+     * and OPTION_IGNORE_INVALID_LINES and the error messages depend on it.
+     *
+     * @param int $nameLength the length of the property name at the start of
+     *                        the line
+     *
+     * @return array{name: string, parameters: array<string, mixed>, value: string}|null
+     */
+    private function scanProperty(string $line, int $nameLength): ?array
+    {
+        // The regex: ^(?P<name> [...]+ ) (?=[;:])
+        if (0 === $nameLength || ';' !== ($line[$nameLength] ?? '') || str_contains($line, "\n")) {
+            return null;
+        }
+
+        $parameters = [];
+        $pos = $nameLength;
+        while (';' === ($line[$pos] ?? '')) {
+            // ;(?P<paramName> [A-Z0-9\-]+) (?=[=;:])
+            $length = strspn($line, self::PARAM_NAME_CHARS, $pos + 1);
+            if (0 === $length) {
+                return null;
+            }
+            $name = strtoupper(\substr($line, $pos + 1, $length));
+            $pos += 1 + $length;
+            $next = $line[$pos] ?? '';
+            if ('=' !== $next && ';' !== $next && ':' !== $next) {
+                return null;
+            }
+            $parameters[$name] ??= null;
+
+            // (=|,)(?P<paramValue> [^";:,]* | "[^"]+" ) (?=[;:,])
+            $separator = '=';
+            while ($separator === ($line[$pos] ?? '')) {
+                ++$pos;
+                if ('"' === ($line[$pos] ?? '')) {
+                    $end = strpos($line, '"', $pos + 1);
+                    if (false === $end || $end === $pos + 1) {
+                        return null;
+                    }
+                    $value = \substr($line, $pos + 1, $end - $pos - 1);
+                    $pos = $end + 1;
+                } else {
+                    $length = strcspn($line, '";:,', $pos);
+                    $value = \substr($line, $pos, $length);
+                    $pos += $length;
+                }
+                $next = $line[$pos] ?? '';
+                if (';' !== $next && ':' !== $next && ',' !== $next) {
+                    return null;
+                }
+                self::addParameterValue($parameters, $name, $this->unescapeParam($value), '=' === $separator);
+                $separator = ',';
+            }
+        }
+
+        // (?<=:)(?P<propValue> .+)$: an empty value is read as ''.
+        if (':' !== ($line[$pos] ?? '')) {
+            return null;
+        }
+
+        return [
+            'name' => strtoupper(\substr($line, 0, $nameLength)),
+            'parameters' => $parameters,
+            'value' => \substr($line, $pos + 1),
+        ];
+    }
+
+    /**
+     * Adds a value read from a line to its parameter.
+     *
+     * @param array<string, mixed> $parameters
+     * @param bool                 $afterEquals whether the value follows an
+     *                                          equal sign, rather than a comma
+     */
+    private static function addParameterValue(array &$parameters, string $name, string $value, bool $afterEquals): void
+    {
+        if (\is_null($parameters[$name])) {
+            $parameters[$name] = $value;
+        } elseif (is_array($parameters[$name])) {
+            $parameters[$name][] = $value;
+        } elseif ($afterEquals && $parameters[$name] === $value) {
+            // When a repeated parameter (VALUE=DATE;VALUE=DATE) has
+            // the same value as the current one, then we can leave
+            // the current parameter as it is. The values of one list
+            // (TYPE=a,a,b) are all kept.
+        } else {
+            $parameters[$name] = [
+                $parameters[$name],
+                $value,
+            ];
+        }
     }
 
     /**
@@ -682,21 +792,7 @@ class MimeDir extends Parser
                     throw new ParseException('Invalid Mimedir file. Line starting at '.$this->startLine.': Missing parameter name for parameter value "'.$paramValue.'"');
                 }
 
-                if (\is_null($property['parameters'][$lastParam])) {
-                    $property['parameters'][$lastParam] = $value;
-                } elseif (is_array($property['parameters'][$lastParam])) {
-                    $property['parameters'][$lastParam][] = $value;
-                } elseif ('=' === $match[0][0][0] && $property['parameters'][$lastParam] === $value) {
-                    // When a repeated parameter (VALUE=DATE;VALUE=DATE) has
-                    // the same value as the current one, then we can leave
-                    // the current parameter as it is. The values of one list
-                    // (TYPE=a,a,b) are all kept.
-                } else {
-                    $property['parameters'][$lastParam] = [
-                        $property['parameters'][$lastParam],
-                        $value,
-                    ];
-                }
+                self::addParameterValue($property['parameters'], $lastParam, $value, '=' === $match[0][0][0]);
                 $lastToken = self::TOKEN_PARAMVALUE;
                 continue;
             }
