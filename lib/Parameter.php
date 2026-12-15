@@ -262,15 +262,16 @@ class Parameter extends Node implements \Stringable
             }
 
             // Enclosing in double-quotes, and using RFC6868 for encoding any
-            // special characters
-            $encoded[] = '"'.strtr(
-                $item,
-                [
-                    '^' => '^^',
-                    "\n" => '^n',
-                    '"' => '^\'',
-                ]
-            ).'"';
+            // special characters. Most quoted values (a mailto: URI, a CN
+            // with a comma) have nothing to encode.
+            if (false === strpbrk($item, "^\n\"")) {
+                $encoded[] = '"'.$item.'"';
+                continue;
+            }
+
+            // ^ first, so that the ^ added for a line feed or a double quote
+            // is not doubled: the result of a one-pass strtr().
+            $encoded[] = '"'.str_replace(['^', "\n", '"'], ['^^', '^n', '^\''], $item).'"';
         }
 
         return $this->name.'='.implode(',', $encoded);

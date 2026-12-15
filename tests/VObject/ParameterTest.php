@@ -229,6 +229,12 @@ class ParameterTest extends TestCase
         self::assertSame(['xy', 'z'], $param->getParts());
     }
 
+    public function testSerializeEncodesCaretFirst(): void
+    {
+        $param = new Parameter(new Component\VCalendar(), 'X-A', ["^\n\"", 'mailto:a@b.c', '^^n', 'plain']);
+        self::assertSame('X-A="^^^n^\'","mailto:a@b.c","^^^^n",plain', $param->serialize());
+    }
+
     public function testParsedParameterWithANumericName(): void
     {
         $vcard = Reader::read("BEGIN:VCARD\r\nVERSION:3.0\r\nNOTE;123;X-A=a,b:x\r\nEND:VCARD\r\n");
