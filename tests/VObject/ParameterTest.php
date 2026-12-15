@@ -228,4 +228,12 @@ class ParameterTest extends TestCase
         self::assertSame("x\ry", $a);
         self::assertSame(['xy', 'z'], $param->getParts());
     }
+
+    public function testParsedParameterWithANumericName(): void
+    {
+        $vcard = Reader::read("BEGIN:VCARD\r\nVERSION:3.0\r\nNOTE;123;X-A=a,b:x\r\nEND:VCARD\r\n");
+        self::assertSame('', $vcard->NOTE['123']->getValue());
+        self::assertSame(['a', 'b'], $vcard->NOTE['X-A']->getParts());
+        self::assertStringContainsString('NOTE;X-A=a,b;123=:x', $vcard->serialize());
+    }
 }
