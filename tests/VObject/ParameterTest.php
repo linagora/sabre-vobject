@@ -204,4 +204,28 @@ class ParameterTest extends TestCase
         self::assertSame(['ab', 'de'], $card->NOTE['X-A']->getParts());
         self::assertSame(['fg'], $card->NOTE['X-B']->getParts());
     }
+
+    public function testCarriageReturnsAreDroppedFromEveryValueOfAList(): void
+    {
+        $card = new Component\VCard();
+        $param = new Parameter($card, 'X-A');
+        $param->setParts(['k' => "a\rb", 'c', 3, null, ["d\r", ['e', "\rf"]]]);
+        self::assertSame(['k' => 'ab', 0 => 'c', 1 => 3, 2 => null, 3 => ['d', ['e', 'f']]], $param->getParts());
+
+        $param->setParts(['a', 'b']);
+        self::assertSame(['a', 'b'], $param->getParts());
+        $param->setValue("x\r\ry");
+        self::assertSame('xy', $param->getValue());
+    }
+
+    public function testPartsAreCopiedFromTheReferencesOfTheCaller(): void
+    {
+        $param = new Parameter(new Component\VCard(), 'X-A');
+        $a = "x\ry";
+        $b = 'z';
+        $param->setParts([&$a, &$b]);
+        $b = 'other';
+        self::assertSame("x\ry", $a);
+        self::assertSame(['xy', 'z'], $param->getParts());
+    }
 }

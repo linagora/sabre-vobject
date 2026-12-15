@@ -160,11 +160,26 @@ class Parameter extends Node implements \Stringable
      */
     private static function withoutCarriageReturn(mixed $value): mixed
     {
-        if (is_array($value)) {
-            return array_map(self::withoutCarriageReturn(...), $value);
+        if (is_string($value)) {
+            return str_contains($value, "\r") ? str_replace("\r", '', $value) : $value;
         }
 
-        return is_string($value) ? str_replace("\r", '', $value) : $value;
+        if (!is_array($value)) {
+            return $value;
+        }
+
+        // A new array is built, as array_map() did: it holds the values, not
+        // the PHP references of the caller's array. A parsed list has no
+        // carriage return left (the parser drops them), so only nested
+        // arrays and values holding one cost a call.
+        $copy = [];
+        foreach ($value as $key => $item) {
+            $copy[$key] = is_array($item) || (is_string($item) && str_contains($item, "\r"))
+                ? self::withoutCarriageReturn($item)
+                : $item;
+        }
+
+        return $copy;
     }
 
     /**
