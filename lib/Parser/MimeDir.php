@@ -897,7 +897,11 @@ class MimeDir extends Parser
             throw new ParseException('Invalid Mimedir file. Line starting at '.$this->startLine.': the VALUE parameter must have a single value');
         }
 
-        $propObj = $this->root->createProperty($property['name'], null, $namedParameters, null, $this->startLine, $line);
+        // The class is chosen from VALUE, then the parameters are stored as
+        // they were read: every value went through unescapeParam(), which
+        // dropped the carriage returns, and none is a PHP reference.
+        $propObj = $this->root->createProperty($property['name'], null, [], $namedParameters['VALUE'] ?? null, $this->startLine, $line);
+        $propObj->addParsedParameters($this->root, $namedParameters);
 
         foreach ($guessedNames as $name => $noName) {
             $propObj->parameters[$name]->noName = $noName;

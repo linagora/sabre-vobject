@@ -168,6 +168,23 @@ abstract class Property extends Node implements \Stringable
     }
 
     /**
+     * Adds the parameters that a parser read, by their upper-case name (no
+     * nameless parameter): their values are stored as they are, see
+     * Parameter::fromParsedValue().
+     *
+     * @internal
+     *
+     * @param array<array-key, string|array<string>> $parameters a numeric name is an int key
+     */
+    public function addParsedParameters(Document $root, array $parameters): void
+    {
+        foreach ($parameters as $name => $value) {
+            $parameter = Parameter::fromParsedValue($root, (string) $name, $value);
+            $this->parameters[$parameter->name] = $parameter;
+        }
+    }
+
+    /**
      * Returns an iterable list of children.
      */
     public function parameters(): array

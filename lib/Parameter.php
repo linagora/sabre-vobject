@@ -66,6 +66,26 @@ class Parameter extends Node implements \Stringable
     }
 
     /**
+     * Creates a parameter from a value that a parser read.
+     *
+     * The value is stored as it is: it must hold no carriage return and no
+     * PHP reference, which is what the parsers give (MimeDir::unescapeParam()
+     * drops the carriage returns). Any other value goes through the
+     * constructor, which copies it without them.
+     *
+     * @internal
+     *
+     * @param string|array<string>|null $value
+     */
+    public static function fromParsedValue(Document $root, string $name, string|array|null $value): self
+    {
+        $parameter = new self($root, $name);
+        $parameter->value = $value;
+
+        return $parameter;
+    }
+
+    /**
      * Try to guess property name by value, can be used for vCard 2.1 nameless parameters.
      *
      * Figuring out what the name should have been. Note that a ton of
