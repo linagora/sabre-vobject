@@ -550,4 +550,85 @@ EOF;
         self::assertInstanceOf(VCalendar::class, $vcal);
         self::assertSame('DISPLAY', (string) $vcal->VEVENT->VALARM->ACTION);
     }
+
+    /**
+     * @return array<string, array{string, array<string, mixed>, string}>
+     */
+    public static function linesWithParameters(): array
+    {
+        return [
+            'quoted value with a colon' => ['ATTENDEE;CN="Doe: John";RSVP=TRUE:mailto:j@example.com', ['CN' => 'Doe: John', 'RSVP' => 'TRUE'], 'mailto:j@example.com'],
+            'lower case names' => ['dtstart;tzid=Europe/Paris:20260101T100000', ['TZID' => 'Europe/Paris'], '20260101T100000'],
+            'repeated equal value' => ['DTSTART;VALUE=DATE;VALUE=DATE:20260101', ['VALUE' => 'DATE'], '20260101'],
+            'repeated other value' => ['X-A;P=a;P=b:v', ['P' => ['a', 'b']], 'v'],
+            'list keeps duplicates' => ['TEL;TYPE=a,a,"b,c":1', ['TYPE' => ['a', 'a', 'b,c']], '1'],
+            'nameless parameters' => ['TEL;HOME;WORK:1', ['TYPE' => ['HOME', 'WORK']], '1'],
+            'empty values' => ['X-A;P=;Q=,x:', ['P' => '', 'Q' => ['', 'x']], ''],
+            'escapes and carriage return' => ["X-A;P=a^nb^'c^^d\re:v", ['P' => "a\nb\"c^de"], 'v'],
+            'value with colons' => ['X-A;P=1:a:b:c', ['P' => '1'], 'a:b:c'],
+            'group' => ['item1.TEL;TYPE=CELL:+1', ['TYPE' => 'CELL'], '+1'],
+        ];
+    }
+
+    #[DataProvider('linesWithParameters')]
+    public function testLineWithParameters(string $line, array $parameters, string $value): void
+    {
+        $vcard = Reader::read("BEGIN:VCARD\r\nVERSION:4.0\r\n$line\r\nEND:VCARD\r\n");
+        $property = $vcard->children()[1];
+        $read = [];
+        foreach ($property->parameters() as $name => $parameter) {
+            $read[$name] = null === $parameter->getValue() ? null : (count($parameter->getParts()) > 1 ? $parameter->getParts() : $parameter->getValue());
+        }
+        self::assertSame($parameters, $read);
+        self::assertSame($value, $property->getRawMimeDirValue());
+    }
+
+    /**
+     * Lines that the string scanner of readProperty() reads, or leaves to the
+     * tokenizing regex: both must give the same tokens.
+     *
+     * @return array<string, array{string}>
+     */
+    public static function scannedLines(): array
+    {
+        $lines = [
+            'ATTENDEE;CN="Doe: John";PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:j@example.com',
+            'DTSTART;VALUE=DATE;VALUE=DATE:20260101',
+            'TEL;TYPE=a,a,"b,c";HOME:1',
+            'X-A;P=;Q=,x:',
+            "X-A;P=a^nb^'c^^d\re:v",
+            'X-A;P="":v',             // empty quoted value
+            'X-A;P="a:v',             // unterminated quoted value
+            'X-A;P="a"b:v',           // character after a quoted value
+            'X-A;P=a"b:v',            // quote in an unquoted value
+            'X-A;P_Q=a:v',            // parameter name with another character
+            'X-A;=a:v',               // missing parameter name
+            'X-A;P=a',                // no value
+            'X-A;P=a;',               // no value after a parameter
+            "X-A;P=a:v\nw",           // line feed
+            'X-A;P"=a:v',
+            'X-A;P=a,"b"c,d:v',
+            'X-A;P;Q=a:v',
+            'X-A;P;P=a;P:v',
+        ];
+
+        return array_combine($lines, array_map(fn ($line) => [$line], $lines));
+    }
+
+    #[DataProvider('scannedLines')]
+    public function testScannerReadsLinesAsTheRegex(string $line): void
+    {
+        $class = new \ReflectionClass(MimeDir::class);
+        $parser = new MimeDir();
+        $nameLength = strspn($line, 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-.');
+        $scanned = $class->getMethod('scanProperty')->invoke($parser, $line, $nameLength);
+        if (null === $scanned) {
+            $this->expectNotToPerformAssertions();
+
+            return;
+        }
+        $tokenized = $class->getMethod('tokenizeProperty')->invoke($parser, $line, $class->getMethod('buildTokenRegex')->invoke(null, 0));
+        $tokenized['value'] ??= '';
+        self::assertSame($tokenized, $scanned);
+    }
 }
