@@ -1112,4 +1112,38 @@ ICS;
             self::assertSame($before, $stored->serialize());
         }
     }
+
+    public function testInstancesAddedByAReplyAreIndependentOfTheMaster(): void
+    {
+        $stored = Reader::read(sprintf(self::SERIES_WITH_AN_OVERRIDE, 'ATTENDEE:mailto:a@example.com'));
+        // 20260109 is excluded, 20260111T0801 is no instance.
+        $reply = self::replyTo(['20260108T080000Z', '20260109T080000Z', '20260107T080000Z', '20260111T080100Z']);
+        self::assertSame($stored, (new Broker())->processMessage($reply, $stored));
+
+        $events = $stored->select('VEVENT');
+        self::assertCount(4, $events);
+        self::assertSame('NEEDS-ACTION', (string) $events[0]->ATTENDEE['PARTSTAT']);
+        self::assertTrue(isset($events[0]->RRULE, $events[0]->EXDATE));
+        foreach ([2 => '20260108T090000', 3 => '20260107T090000'] as $index => $start) {
+            $event = $events[$index];
+            self::assertSame($stored, $event->parent);
+            self::assertSame($start, (string) $event->DTSTART);
+            self::assertSame($start, (string) $event->{'RECURRENCE-ID'});
+            self::assertSame('Europe/Paris', (string) $event->{'RECURRENCE-ID'}['TZID']);
+            self::assertFalse(isset($event->RRULE) || isset($event->EXDATE));
+            self::assertSame(['ACCEPTED', 'NEEDS-ACTION'], array_map(
+                static fn ($attendee) => (string) $attendee['PARTSTAT'],
+                $event->select('ATTENDEE')
+            ));
+        }
+
+        $master = $events[0]->serialize();
+        $other = $events[3]->serialize();
+        $events[2]->SUMMARY->setValue('changed');
+        $events[2]->ATTENDEE[1]['PARTSTAT'] = 'DECLINED';
+        $events[2]->VALARM->TRIGGER->setValue('-PT1H');
+        self::assertStringContainsString('SUMMARY:changed', $stored->serialize());
+        self::assertSame($master, $events[0]->serialize());
+        self::assertSame($other, $events[3]->serialize());
+    }
 }

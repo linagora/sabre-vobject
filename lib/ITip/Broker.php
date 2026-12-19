@@ -689,11 +689,28 @@ class Broker
         if (!$wanted) {
             return [];
         }
+        // Each instance is a copy of the master, most of them only to read its
+        // RECURRENCE-ID: they share the children of one copy of the master.
+        $events = [];
+        $masters = [];
+        foreach (null === $uid || '' === $uid ? [] : $existingObject->getByUID($uid) as $event) {
+            if (!$event instanceof VEvent) {
+                continue;
+            }
+            if (!isset($event->{'RECURRENCE-ID'})) {
+                $event = clone $event;
+                $masters[] = $event;
+            }
+            $events[] = $event;
+        }
         try {
-            $recurrenceIterator = new EventIterator($existingObject, $uid);
+            $recurrenceIterator = new EventIterator([] !== $events ? $events : $existingObject, $uid);
         } catch (NoInstancesException) {
             // The series has no instance the reply could be about.
             return [];
+        }
+        foreach ($masters as $master) {
+            $master->shareChildren();
         }
 
         // The RECURRENCE-ID of an instance is its start, written as the
