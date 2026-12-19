@@ -337,31 +337,76 @@ class Broker
                 if (!isset($vEvent->{'RECURRENCE-ID'})) {
                     // Not the properties named VEVENT.
                     $existingObject->removeChildren(self::events($existingObject));
+
+                    break;
                 }
             }
 
-            // Then we iterate over the iTip to add new or updated components to the original calendar object
-            foreach ($itipMessage->message->getComponents() as $component) {
-                if ('VEVENT' !== $component->name) {
-                    $existingObject->add(clone $component);
-                } else {
-                    // It's an exception to a recurring event, we try to find it in the original event to remove it
-                    if (isset($component->{'RECURRENCE-ID'})) {
-                        foreach (self::events($existingObject) as $vEvent) {
-                            if (isset($vEvent->{'RECURRENCE-ID'}) && self::recurrenceId($vEvent)->getTimestamp() === self::recurrenceId($component)->getTimestamp()) {
-                                $existingObject->remove($vEvent);
-
-                                break;
-                            }
-                        }
-                    }
-
-                    $existingObject->add(clone $component);
-                }
-            }
+            $this->mergeRequestComponents($itipMessage->message, $existingObject);
         }
 
         return $existingObject;
+    }
+
+    /**
+     * Adds the components of a REQUEST to the existing object, each exception
+     * to a recurring event in place of the first one of the same date.
+     *
+     * The exceptions of the existing object are indexed by their date once,
+     * in their order and only as far as the search goes: a date that is not
+     * valid is an error when the search reaches it, not when an exception
+     * before it is the one to replace.
+     *
+     * @throws InvalidDataException
+     */
+    private function mergeRequestComponents(VCalendar $message, VCalendar $existingObject): void
+    {
+        // The stored events, then the ones added from the message, which a
+        // later exception of the same date replaces too.
+        $events = self::events($existingObject);
+        $position = 0;
+        /** @var array<int, \SplQueue<Component>> $exceptions the ones read so far, by timestamp */
+        $exceptions = [];
+        $exceptionCount = 0;
+        $replaced = [];
+
+        try {
+            foreach ($message->getComponents() as $component) {
+                if ('VEVENT' !== $component->name) {
+                    $existingObject->add(clone $component);
+                    continue;
+                }
+                if (isset($component->{'RECURRENCE-ID'})) {
+                    // Without any exception to compare it with, the date of
+                    // this one is not read.
+                    $timestamp = $exceptionCount > 0 ? self::recurrenceId($component)->getTimestamp() : null;
+                    while ((null === $timestamp || !isset($exceptions[$timestamp])) && isset($events[$position])) {
+                        $vEvent = $events[$position++];
+                        if (isset($vEvent->{'RECURRENCE-ID'})) {
+                            $date = self::recurrenceId($vEvent)->getTimestamp();
+                            $exceptions[$date] ??= new \SplQueue();
+                            $exceptions[$date]->enqueue($vEvent);
+                            ++$exceptionCount;
+                            $timestamp ??= self::recurrenceId($component)->getTimestamp();
+                        }
+                    }
+                    if (null !== $timestamp && isset($exceptions[$timestamp])) {
+                        $replaced[] = $exceptions[$timestamp]->dequeue();
+                        --$exceptionCount;
+                        if ($exceptions[$timestamp]->isEmpty()) {
+                            unset($exceptions[$timestamp]);
+                        }
+                    }
+                }
+
+                $added = clone $component;
+                $existingObject->add($added);
+                $events[] = $added;
+            }
+        } finally {
+            // All at once: each removal goes through the list of events.
+            $existingObject->removeChildren($replaced);
+        }
     }
 
     /**
