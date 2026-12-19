@@ -761,6 +761,7 @@ class Broker
         }
 
         $messages = [];
+        $firstEvent = null;
         foreach ($attendees as $attendee) {
             // An organizer can also be an attendee. We should not generate any
             // messages for those.
@@ -803,7 +804,7 @@ class Broker
 
                 $icalMsg->METHOD = $message->method;
 
-                $firstEvent = self::events($calendar)[0];
+                $firstEvent ??= self::events($calendar)[0];
                 /** @var VEvent $event */
                 $event = $icalMsg->add('VEVENT', [
                     'UID' => $message->uid,
@@ -1004,6 +1005,7 @@ class Broker
         }
 
         $messages = [];
+        $firstEvent = null;
 
         foreach ($instances as $instance) {
             if ($instance['oldstatus'] === $instance['newstatus'] && 'REPLY' !== $eventInfo['organizerForceSend']) {
@@ -1030,7 +1032,7 @@ class Broker
                 }
             }
 
-            $firstEvent = self::events($calendar)[0];
+            $firstEvent ??= self::events($calendar)[0];
 
             /** @var VEvent $event */
             $event = $icalMsg->add('VEVENT', [
@@ -1540,11 +1542,19 @@ class Broker
             $recurrenceId = self::recurrenceId($vevent);
             $stored[$recurrenceId ? $recurrenceId->getTimestamp() : 'master'] = $vevent;
         }
+        // Once for the master, which stands for every instance not overridden.
+        $checkedMaster = false;
         foreach ($recurIdTimestamps as $recurIdTimestamp) {
-            $vevent = $stored[$recurIdTimestamp] ?? ('master' !== $recurIdTimestamp ? ($stored['master'] ?? null) : null);
+            $vevent = $stored[$recurIdTimestamp] ?? $stored['master'] ?? null;
             if (!$vevent) {
                 // Nothing to update for this instance.
                 continue;
+            }
+            if ($vevent === ($stored['master'] ?? null)) {
+                if ($checkedMaster) {
+                    continue;
+                }
+                $checkedMaster = true;
             }
             $attendeeFound = false;
             foreach ($vevent->select('ATTENDEE') as $attendee) {
