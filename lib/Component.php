@@ -33,6 +33,14 @@ class Component extends Node
     protected array $children = [];
 
     /**
+     * Where childKey() starts to look for the first child left of a name: the
+     * places before it are those of removed children.
+     *
+     * @var array<string, int>
+     */
+    private array $firstKeys = [];
+
+    /**
      * Bumped when a VTIMEZONE child, or the TZID of a VTIMEZONE child, is
      * added or removed: TimeZoneUtil indexes the VTIMEZONEs of a document by
      * TZID, and rebuilds its index when this changes.
@@ -158,7 +166,8 @@ class Component extends Node
             //
             if (!str_contains($item, '.')) {
                 $this->vtimezoneChanged(strtoupper($item));
-                unset($this->children[strtoupper($item)]);
+                $name = strtoupper($item);
+                unset($this->children[$name], $this->firstKeys[$name]);
 
                 return;
             }
@@ -170,7 +179,7 @@ class Component extends Node
             // characters select() would interpret (e.g. a dot).
             // Searched before the unset, so that the list is not copied
             // while it is iterated.
-            $k = array_search($item, $this->children[$item->name] ?? [], true);
+            $k = $this->childKey($item);
             if (false !== $k) {
                 $this->vtimezoneChanged($item->name);
                 unset($this->children[$item->name][$k]);
@@ -180,6 +189,36 @@ class Component extends Node
 
             throw new \InvalidArgumentException('The item you passed to remove() was not a child of this component');
         }
+    }
+
+    /**
+     * The key of a child in the list of its name, or false if it is not a
+     * child of this component.
+     *
+     * The first one left is looked at first: when the children are removed in
+     * their order, array_search() goes through the place of each one already
+     * removed.
+     *
+     * @param Component|Property|null $item remove() has no type: anything that
+     *                                      is not a node is not a child
+     */
+    private function childKey(mixed $item): int|false
+    {
+        $name = (string) $item->name;
+        if (!isset($this->children[$name]) || [] === $this->children[$name]) {
+            return false;
+        }
+        $first = $this->firstKeys[$name] ?? 0;
+        $last = array_key_last($this->children[$name]);
+        while ($first < $last && !isset($this->children[$name][$first])) {
+            ++$first;
+        }
+        $this->firstKeys[$name] = $first;
+        if (($this->children[$name][$first] ?? null) === $item) {
+            return $first;
+        }
+
+        return array_search($item, $this->children[$name], true);
     }
 
     /**
@@ -222,6 +261,7 @@ class Component extends Node
         foreach ($groups as $name => $kept) {
             $this->vtimezoneChanged((string) $name);
             $this->children[$name] = $kept;
+            unset($this->firstKeys[$name]);
         }
     }
 
@@ -673,6 +713,7 @@ class Component extends Node
                                     // them one by one is quadratic.
                                     $this->vtimezoneChanged($propName);
                                     $this->children[$propName] = [reset($properties)];
+                                    unset($this->firstKeys[$propName]);
                                     $repaired = true;
                                 }
                             }
@@ -788,6 +829,7 @@ class Component extends Node
             }
         }
         $this->children = [];
+        $this->firstKeys = [];
         ++$this->vtimezoneRevision;
     }
 }
