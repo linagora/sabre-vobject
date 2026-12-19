@@ -1063,4 +1063,53 @@ ICS);
         self::assertInstanceOf(VCalendar::class, $result);
         self::assertCount(4, $result->select('VEVENT'));
     }
+
+    private const SERIES_WITH_AN_OVERRIDE = <<<ICS
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//test//EN
+BEGIN:VEVENT
+UID:u1
+DTSTAMP:20260101T000000Z
+DTSTART;TZID=Europe/Paris:20260105T090000
+DTEND;TZID=Europe/Paris:20260105T100000
+RRULE:FREQ=DAILY
+EXDATE;TZID=Europe/Paris:20260109T090000
+SUMMARY:Daily
+ORGANIZER:mailto:o@example.com
+ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:a@example.com
+ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:b@example.com
+BEGIN:VALARM
+ACTION:DISPLAY
+TRIGGER:-PT5M
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:u1
+DTSTAMP:20260101T000000Z
+RECURRENCE-ID;TZID=Europe/Paris:20260106T090000
+DTSTART;TZID=Europe/Paris:20260106T140000
+SUMMARY:Moved
+ORGANIZER:mailto:o@example.com
+%s
+END:VEVENT
+END:VCALENDAR
+ICS;
+
+    public function testReplyToInstancesOfTheMasterAndToAnOverrideTheSenderDoesNotAttend(): void
+    {
+        $recurrenceIds = ['20260107T080000Z', '20260108T080000Z', '20260106T080000Z', '20260110T080000Z'];
+        $stored = Reader::read(sprintf(self::SERIES_WITH_AN_OVERRIDE, 'ATTENDEE:mailto:a@example.com'));
+        self::assertInstanceOf(VCalendar::class, (new Broker())->processMessage(self::replyTo($recurrenceIds), $stored));
+
+        // Attending the master is not attending an override without them.
+        $stored = Reader::read(sprintf(self::SERIES_WITH_AN_OVERRIDE, 'ATTENDEE:mailto:b@example.com'));
+        $before = $stored->serialize();
+        try {
+            (new Broker())->processMessage(self::replyTo($recurrenceIds), $stored);
+            self::fail('The sender does not attend the override');
+        } catch (ITipException) {
+            self::assertSame($before, $stored->serialize());
+        }
+    }
 }
