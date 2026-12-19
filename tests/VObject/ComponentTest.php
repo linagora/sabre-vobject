@@ -448,6 +448,39 @@ class ComponentTest extends TestCase
         self::assertTrue(isset($comp->prop1));
     }
 
+    public function testRemoveByObjInAnyOrder(): void
+    {
+        $comp = new VCalendar([], false);
+        $values = static fn (): array => array_map(strval(...), $comp->select('A'));
+        $a = [];
+        for ($i = 0; $i < 6; ++$i) {
+            $a[] = $comp->add('A', (string) $i);
+        }
+
+        $comp->remove($a[0]);
+        $comp->remove($a[1]);
+        self::assertSame([2 => '2', 3 => '3', 4 => '4', 5 => '5'], $values());
+        $comp->remove($a[4]);
+        $comp->remove($a[2]);
+        self::assertSame([3 => '3', 5 => '5'], $values());
+        $a[] = $comp->add('A', '6');
+        $comp->remove($a[3]);
+        $comp->remove($a[6]);
+        $comp->remove($a[5]);
+        self::assertSame([], $values());
+
+        // A list built anew starts from its first key again.
+        $comp->remove('A');
+        $first = $comp->add('A', '7');
+        $second = $comp->add('A', '8');
+        $comp->remove($second);
+        $comp->remove($first);
+        self::assertSame([], $comp->children());
+
+        $this->expectException(\InvalidArgumentException::class);
+        $comp->remove($first);
+    }
+
     /**
      * @throws InvalidDataException
      */
@@ -457,6 +490,14 @@ class ComponentTest extends TestCase
         $comp = new VCalendar([], false);
         $prop = $comp->createProperty('A', 'B');
         $comp->remove($prop);
+    }
+
+    public function testRemoveSomethingElseThanANode(): void
+    {
+        $comp = new VCalendar([], false);
+        $comp->add('A', 'B');
+        $this->expectException(\InvalidArgumentException::class);
+        @$comp->remove(null);
     }
 
     public function testRemoveChildren(): void
