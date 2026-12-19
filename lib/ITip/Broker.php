@@ -762,6 +762,14 @@ class Broker
 
         $messages = [];
         $firstEvent = null;
+        $timezones = null;
+        // What the events of the messages are copied from, by instance, and
+        // for the master by the instances it excludes too: these events are
+        // the same for every attendee, but for their alarm and DTSTAMP. Not
+        // worth it for an organizer and an attendee.
+        $sharesEvents = count($attendees) > 2;
+        $eventSources = [];
+        $masterSources = [];
         foreach ($attendees as $attendee) {
             // An organizer can also be an attendee. We should not generate any
             // messages for those.
@@ -781,11 +789,9 @@ class Broker
             // Creating the new iCalendar body.
             $icalMsg = new VCalendar();
 
-            foreach ($calendar->select('VTIMEZONE') as $timezone) {
-                // Not a "VTIMEZONE:x" property.
-                if ($timezone instanceof Component) {
-                    $icalMsg->add(clone $timezone);
-                }
+            $timezones ??= self::timezoneSources($calendar);
+            foreach ($timezones as $timezone) {
+                $icalMsg->add(clone $timezone);
             }
 
             if (!$attendee['newInstances'] || 'CANCELLED' === $eventInfo['status']) {
@@ -863,42 +869,52 @@ class Broker
                     || $oldEventInfo['changeHash'] !== $eventInfo['changeHash'];
 
                 foreach ($attendee['newInstances'] as $instanceId => $instanceInfo) {
-                    $currentEvent = clone $eventInfo['instances'][$instanceId];
-                    $alarm = self::firstAlarm($currentEvent);
-                    if ($alarm && 'EMAIL' === $alarm->ACTION?->getValue()) {
-                        $alarm->ATTENDEE?->setValue($attendee['href']);
-                    }
-
                     if ('master' === $instanceId) {
                         // We need to find a list of events that the attendee
                         // is not a part of to add to the list of exceptions.
                         $exceptions = [];
                         foreach ($eventInfo['instances'] as $eventInstanceId => $vevent) {
                             if (!isset($attendee['newInstances'][$eventInstanceId])) {
-                                $exceptions[] = $eventInstanceId;
+                                $exceptions[] = (string) $eventInstanceId;
                             }
                         }
+                        $exceptionsKey = serialize($exceptions);
+                        if (isset($masterSources[$exceptionsKey])) {
+                            $currentEvent = clone $masterSources[$exceptionsKey];
+                            self::setEmailAlarmAttendee($currentEvent, $attendee['href']);
+                        } else {
+                            $currentEvent = clone ($eventSources['master'] ?? $eventInfo['instances']['master']);
+                            self::setEmailAlarmAttendee($currentEvent, $attendee['href']);
 
-                        // If there were exceptions, we need to add it to an
-                        // existing EXDATE property, if it exists.
-                        self::addExDates($currentEvent, array_map(
-                            static fn (string $id) => $eventInfo['instances'][$id]->{'RECURRENCE-ID'},
-                            array_map(strval(...), $exceptions)
-                        ));
+                            // If there were exceptions, we need to add it to an
+                            // existing EXDATE property, if it exists.
+                            self::addExDates($currentEvent, array_map(
+                                static fn (string $id) => $eventInfo['instances'][$id]->{'RECURRENCE-ID'},
+                                $exceptions
+                            ));
 
-                        // Cleaning up any scheduling information that
-                        // shouldn't be sent along.
-                        if (isset($currentEvent->ORGANIZER)) {
-                            unset($currentEvent->ORGANIZER['SCHEDULE-FORCE-SEND']);
-                            unset($currentEvent->ORGANIZER['SCHEDULE-STATUS']);
+                            if (!isset($eventSources['master'])) {
+                                // After the dates are read: an invalid one
+                                // is the error to report.
+                                self::cleanSchedulingInformation($currentEvent);
+                            }
+                            if ($sharesEvents) {
+                                if (!isset($eventSources['master'])) {
+                                    $eventSources['master'] = clone $eventInfo['instances']['master'];
+                                    self::cleanSchedulingInformation($eventSources['master']);
+                                    $eventSources['master']->shareChildren();
+                                }
+                                $currentEvent->shareChildren();
+                                $masterSources[$exceptionsKey] = clone $currentEvent;
+                            }
                         }
-
-                        foreach ($currentEvent->ATTENDEE as $currentEventAttendee) {
-                            unset($currentEventAttendee['SCHEDULE-FORCE-SEND']);
-                            unset($currentEventAttendee['SCHEDULE-STATUS']);
-
-                            $currentEventAttendee['PARTSTAT'] ??= 'NEEDS-ACTION';
+                    } else {
+                        if ($sharesEvents && !isset($eventSources[$instanceId])) {
+                            $eventSources[$instanceId] = clone $eventInfo['instances'][$instanceId];
+                            $eventSources[$instanceId]->shareChildren();
                         }
+                        $currentEvent = clone ($eventSources[$instanceId] ?? $eventInfo['instances'][$instanceId]);
+                        self::setEmailAlarmAttendee($currentEvent, $attendee['href']);
                     }
 
                     $currentEvent->DTSTAMP = gmdate('Ymd\\THis\\Z');
@@ -911,6 +927,56 @@ class Broker
         }
 
         return $messages;
+    }
+
+    /**
+     * The VTIMEZONE components of a calendar, to copy into each message.
+     *
+     * @return Component[]
+     */
+    private static function timezoneSources(VCalendar $calendar): array
+    {
+        $timezones = [];
+        foreach ($calendar->select('VTIMEZONE') as $timezone) {
+            // Not a "VTIMEZONE:x" property.
+            if ($timezone instanceof Component) {
+                $source = clone $timezone;
+                $source->shareChildren();
+                $timezones[] = $source;
+            }
+        }
+
+        return $timezones;
+    }
+
+    /**
+     * An EMAIL alarm is sent to the attendee who receives the message.
+     */
+    private static function setEmailAlarmAttendee(Component $event, string $attendee): void
+    {
+        $alarm = self::firstAlarm($event);
+        if ($alarm && 'EMAIL' === $alarm->ACTION?->getValue()) {
+            $alarm->ATTENDEE?->setValue($attendee);
+        }
+    }
+
+    /**
+     * Cleans up the scheduling information of the master event of a REQUEST,
+     * which shouldn't be sent along.
+     */
+    private static function cleanSchedulingInformation(Component $event): void
+    {
+        if (isset($event->ORGANIZER)) {
+            unset($event->ORGANIZER['SCHEDULE-FORCE-SEND']);
+            unset($event->ORGANIZER['SCHEDULE-STATUS']);
+        }
+
+        foreach ($event->ATTENDEE as $attendee) {
+            unset($attendee['SCHEDULE-FORCE-SEND']);
+            unset($attendee['SCHEDULE-STATUS']);
+
+            $attendee['PARTSTAT'] ??= 'NEEDS-ACTION';
+        }
     }
 
     /**
@@ -1006,6 +1072,7 @@ class Broker
 
         $messages = [];
         $firstEvent = null;
+        $timezones = null;
 
         foreach ($instances as $instance) {
             if ($instance['oldstatus'] === $instance['newstatus'] && 'REPLY' !== $eventInfo['organizerForceSend']) {
@@ -1025,11 +1092,9 @@ class Broker
             $icalMsg = new VCalendar();
             $icalMsg->METHOD = 'REPLY';
 
-            foreach ($calendar->select('VTIMEZONE') as $timezone) {
-                // Not a "VTIMEZONE:x" property.
-                if ($timezone instanceof Component) {
-                    $icalMsg->add(clone $timezone);
-                }
+            $timezones ??= self::timezoneSources($calendar);
+            foreach ($timezones as $timezone) {
+                $icalMsg->add(clone $timezone);
             }
 
             $firstEvent ??= self::events($calendar)[0];
