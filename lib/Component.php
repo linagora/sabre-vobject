@@ -33,6 +33,14 @@ class Component extends Node
     protected array $children = [];
 
     /**
+     * The names in $children whose nodes are shared with the copies of this
+     * component, see shareChildren().
+     *
+     * @var array<string, true>
+     */
+    private array $sharedNames = [];
+
+    /**
      * Where childKey() starts to look for the first child left of a name: the
      * places before it are those of removed children.
      *
@@ -139,6 +147,9 @@ class Component extends Node
         /** @var Component|Property|Parameter $newNode */
         $name = $newNode->name;
         $this->vtimezoneChanged($name);
+        if ($this->sharedNames) {
+            $this->ownChildren($name);
+        }
         if (isset($this->children[$name])) {
             $this->children[$name][] = $newNode;
         } else {
@@ -167,7 +178,7 @@ class Component extends Node
             if (!str_contains($item, '.')) {
                 $this->vtimezoneChanged(strtoupper($item));
                 $name = strtoupper($item);
-                unset($this->children[$name], $this->firstKeys[$name]);
+                unset($this->children[$name], $this->sharedNames[$name], $this->firstKeys[$name]);
 
                 return;
             }
@@ -208,6 +219,7 @@ class Component extends Node
         if (!isset($this->children[$name]) || [] === $this->children[$name]) {
             return false;
         }
+        $this->ownChildren($name);
         $first = $this->firstKeys[$name] ?? 0;
         $last = array_key_last($this->children[$name]);
         while ($first < $last && !isset($this->children[$name][$first])) {
@@ -238,6 +250,7 @@ class Component extends Node
         }
         $groups = [];
         foreach ($removed as $name => $ids) {
+            $this->ownChildren((string) $name);
             $found = [];
             $groups[$name] = array_filter(
                 $this->children[$name] ?? [],
@@ -271,9 +284,87 @@ class Component extends Node
      */
     public function children(): array
     {
+        $this->ownAllChildren();
+
+        return $this->allChildren();
+    }
+
+    /**
+     * children(), without copying the shared ones: they must not be returned
+     * nor changed.
+     *
+     * @return list<Component|Property>
+     */
+    private function allChildren(): array
+    {
         // One merge of all the groups: merging them one at a time copies
         // the list built so far for each name, quadratic in their number.
         return $this->children ? array_merge(...array_values($this->children)) : [];
+    }
+
+    /**
+     * Shares the children of this component with its copies: cloning it no
+     * longer copies them. A component, this one included, gets copies of its
+     * own of the children of a name when they are first read or changed,
+     * which makes many copies of the same component cost little when most of
+     * their children are only serialized.
+     *
+     * The shared nodes must not be changed any more: call this on a component
+     * none of whose children is referenced elsewhere.
+     *
+     * Only for the classes of the library: another one, see
+     * Document::$componentMap, may read $children itself, or override
+     * children(). Its copies keep being full ones.
+     *
+     * @internal
+     */
+    public function shareChildren(): void
+    {
+        if (!in_array(static::class, [self::class, Component\VEvent::class, Component\VTimeZone::class], true)) {
+            return;
+        }
+        $this->sharedNames = array_fill_keys(array_keys($this->children), true);
+    }
+
+    /**
+     * Gives this component its own copies of its children of that name, if
+     * they are shared.
+     */
+    private function ownChildren(string $name): void
+    {
+        if (!isset($this->sharedNames[$name])) {
+            return;
+        }
+        unset($this->sharedNames[$name]);
+        $copies = [];
+        $copyOf = [];
+        foreach ($this->children[$name] as $key => $child) {
+            $copy = clone $child;
+            $copy->parent = $this;
+            $copy->setRoot($this->root);
+            $copies[$key] = $copy;
+            $copyOf[spl_object_id($child)] = $copy;
+        }
+        foreach ($copies as $copy) {
+            // Set by __get(): it goes over the copies too.
+            if (null !== $copy->iterator) {
+                $copy->iterator = new ElementList(array_map(
+                    static fn (Node $node) => $copyOf[spl_object_id($node)] ?? $node,
+                    $copy->iterator->getArrayCopy()
+                ));
+            }
+        }
+        $this->children[$name] = $copies;
+    }
+
+    /**
+     * For a method that gives out the nodes of $children itself.
+     */
+    protected function ownAllChildren(): void
+    {
+        foreach (array_keys($this->sharedNames) as $name) {
+            $this->ownChildren($name);
+        }
     }
 
     /**
@@ -282,6 +373,7 @@ class Component extends Node
      */
     public function getComponents(): array
     {
+        $this->ownAllChildren();
         $result = [];
 
         foreach ($this->children as $childGroup) {
@@ -317,6 +409,9 @@ class Component extends Node
         }
 
         if (!is_null($name)) {
+            if ($this->sharedNames) {
+                $this->ownChildren($name);
+            }
             $result = $this->children[$name] ?? [];
 
             if (is_null($group)) {
@@ -333,6 +428,7 @@ class Component extends Node
 
         // If we got to this point, it means there was no 'name' specified for
         // searching, implying that this is a group-only search.
+        $this->ownAllChildren();
         $result = [];
         foreach ($this->children as $childGroup) {
             foreach ($childGroup as $child) {
@@ -395,7 +491,7 @@ class Component extends Node
             return 0;
         };
 
-        $children = $this->children();
+        $children = $this->sharedNames ? $this->allChildren() : $this->children();
         $tmp = $children;
         uksort(
             $children,
@@ -422,6 +518,7 @@ class Component extends Node
     #[\ReturnTypeWillChange]
     public function jsonSerialize(): array
     {
+        $this->ownAllChildren();
         $components = [];
         $properties = [];
 
@@ -450,6 +547,7 @@ class Component extends Node
      */
     public function xmlSerialize(Xml\Writer $writer): void
     {
+        $this->ownAllChildren();
         $components = [];
         $properties = [];
 
@@ -532,6 +630,10 @@ class Component extends Node
      */
     public function __isset(string $name): bool
     {
+        if (isset($this->sharedNames[strtoupper($name)])) {
+            // Nothing is returned: they stay shared.
+            return count($this->children[strtoupper($name)]) > 0;
+        }
         $matches = $this->select($name);
 
         return count($matches) > 0;
@@ -571,7 +673,10 @@ class Component extends Node
     protected function setRoot(?Component $root): void
     {
         parent::setRoot($root);
-        foreach ($this->children as $childGroup) {
+        foreach ($this->children as $childName => $childGroup) {
+            if (isset($this->sharedNames[$childName])) {
+                continue;
+            }
             foreach ($childGroup as $child) {
                 $child->setRoot($root);
             }
@@ -588,6 +693,9 @@ class Component extends Node
             $this->root = self::$cloneRoot;
         }
         foreach ($this->children as $childName => $childGroup) {
+            if (isset($this->sharedNames[$childName])) {
+                continue;
+            }
             foreach ($childGroup as $key => $child) {
                 $clonedChild = clone $child;
                 $clonedChild->parent = $this;
@@ -823,12 +931,16 @@ class Component extends Node
     public function destroy(): void
     {
         parent::destroy();
-        foreach ($this->children as $childGroup) {
+        foreach ($this->children as $childName => $childGroup) {
+            if (isset($this->sharedNames[$childName])) {
+                continue;
+            }
             foreach ($childGroup as $child) {
                 $child->destroy();
             }
         }
         $this->children = [];
+        $this->sharedNames = [];
         $this->firstKeys = [];
         ++$this->vtimezoneRevision;
     }

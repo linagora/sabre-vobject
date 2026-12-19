@@ -211,6 +211,7 @@ class VCalendar extends VObject\Document
             );
         }
 
+        $this->ownAllChildren();
         $components = [];
         foreach ($this->children as $childGroup) {
             foreach ($childGroup as $child) {
@@ -260,6 +261,7 @@ class VCalendar extends VObject\Document
         }
 
         // Searching all components
+        $this->ownAllChildren();
         foreach ($this->children as $childGroup) {
             foreach ($childGroup as $child) {
                 if ($isBaseComponent($child)) {
