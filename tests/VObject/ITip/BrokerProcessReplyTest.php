@@ -1146,4 +1146,89 @@ ICS;
         self::assertSame($master, $events[0]->serialize());
         self::assertSame($other, $events[3]->serialize());
     }
+
+    private const DUPLICATED_EVENTS = <<<ICS
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//test//EN
+BEGIN:VEVENT
+UID:dup
+DTSTAMP:20260101T000000Z
+DTSTART:20260101T100000Z
+RRULE:FREQ=DAILY;COUNT=5
+ORGANIZER:mailto:o@x
+ATTENDEE:mailto:a@x
+END:VEVENT
+BEGIN:VEVENT
+UID:dup
+DTSTAMP:20260101T000000Z
+%1\$s
+DTSTART:20260102T100000Z
+ORGANIZER:mailto:o@x
+ATTENDEE:mailto:a@x
+END:VEVENT
+BEGIN:VEVENT
+UID:dup
+DTSTAMP:20260101T000000Z
+%1\$s
+DTSTART:20260102T100000Z
+ORGANIZER:mailto:o@x
+ATTENDEE:mailto:b@x
+END:VEVENT
+END:VCALENDAR
+ICS;
+
+    private static function replyFrom(string $sender, string $recurrenceId): Message
+    {
+        $message = new Message();
+        $message->method = 'REPLY';
+        $message->component = 'VEVENT';
+        $message->uid = 'dup';
+        $message->sender = $sender;
+        $message->recipient = 'mailto:o@x';
+        $message->message = Reader::read(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:dup\r\nDTSTAMP:20260101T000000Z\r\n"
+            .$recurrenceId."ORGANIZER:mailto:o@x\r\nATTENDEE;PARTSTAT=ACCEPTED:$sender\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+
+        return $message;
+    }
+
+    public static function duplicatedEvents(): array
+    {
+        return [
+            'two overrides of a date' => ['RECURRENCE-ID:20260102T100000Z', "RECURRENCE-ID:20260102T100000Z\r\n"],
+            'two masters, reply to the master' => ['RRULE:FREQ=DAILY;COUNT=5', ''],
+            'two masters, reply to an instance' => ['RRULE:FREQ=DAILY;COUNT=5', "RECURRENCE-ID:20260103T100000Z\r\n"],
+        ];
+    }
+
+    /**
+     * Attending the last of two events of a date is not attending the first
+     * one, which the REPLY would update.
+     */
+    #[DataProvider('duplicatedEvents')]
+    public function testReplyIsCheckedAgainstTheEventItUpdates(string $duplicated, string $recurrenceId): void
+    {
+        $stored = Reader::read(sprintf(self::DUPLICATED_EVENTS, $duplicated));
+        $before = $stored->serialize();
+
+        try {
+            (new Broker())->processMessage(self::replyFrom('mailto:b@x', $recurrenceId), $stored);
+            self::fail('The REPLY of an attendee of the last event of a date updated the first one.');
+        } catch (ITipException) {
+        }
+        self::assertSame($before, $stored->serialize());
+
+        $result = (new Broker())->processMessage(self::replyFrom('mailto:a@x', $recurrenceId), $stored);
+        self::assertInstanceOf(VCalendar::class, $result);
+        $attendees = [];
+        foreach ($result->select('VEVENT') as $vevent) {
+            foreach ($vevent->select('ATTENDEE') as $attendee) {
+                $attendees[] = $attendee->getValue().' '.$attendee['PARTSTAT'];
+            }
+        }
+        self::assertContains('mailto:a@x ACCEPTED', $attendees);
+        self::assertNotContains('mailto:b@x ACCEPTED', $attendees);
+    }
 }
