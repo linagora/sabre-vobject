@@ -592,7 +592,8 @@ class Broker
             // Use the Unix timestamp returned by getTimestamp as a unique identifier for the recurrence.
             $recurIdTimestamp = isset($vevent->{'RECURRENCE-ID'}) ? self::recurrenceId($vevent)->getTimestamp() : 'master';
             if ('master' === $recurIdTimestamp) {
-                $masterObject = $vevent;
+                // The first master, the one the attendees of a REPLY are checked against.
+                $masterObject ??= $vevent;
             }
             if (isset($instances[$recurIdTimestamp])) {
                 $attendeeFound = false;
@@ -1622,7 +1623,8 @@ class Broker
         $stored = [];
         foreach (self::events($existingObject) as $vevent) {
             $recurrenceId = self::recurrenceId($vevent);
-            $stored[$recurrenceId ? $recurrenceId->getTimestamp() : 'master'] = $vevent;
+            // The first event of each date, the one processMessageReply() updates.
+            $stored[$recurrenceId ? $recurrenceId->getTimestamp() : 'master'] ??= $vevent;
         }
         // Once for the master, which stands for every instance not overridden.
         $checkedMaster = false;
