@@ -1046,6 +1046,7 @@ This release supports PHP 8.2 and up.
 * DATE-TIME validation, jCal export, `expand()` and the conversion of vCards with many anniversaries or KIND lines are faster
 * Documents with many custom VTIMEZONEs or many duplicated TZIDs are expanded much faster (#241); the VTIMEZONE lookup is refreshed when a VTIMEZONE or its TZID changes
 * Parsing a calendar given as a string, reading lines without parameters, unescaping values, resolving known TZIDs and `expand()` of long series are faster again
+* Reading and writing lines with many or long parameters is faster, and iTIP processing is faster and lighter for events with many attendees, many exceptions in a REQUEST, or long series in a REPLY
 
 ### Fixed
 * YEARLY RRULE with BYMONTH when DTSTART is in another month starts at the first valid date
@@ -1108,6 +1109,7 @@ This release supports PHP 8.2 and up.
 ### Security
 * A REQUEST or CANCEL is refused unless its sender organizes the stored event; it is also refused onto a stored object that is not only events
 * A REPLY from someone who is not an attendee no longer adds them to the event
+* A REPLY is checked against the event it actually updates: with duplicated events of the same date, duplicated overrides or several masters, the attendee of another copy can no longer be added to the updated event as a party crasher when `acceptPartyCrashers` is false
 * A REPLY carrying thousands of RECURRENCE-IDs no longer holds a worker for minutes: the series is expanded once for all of them
 * jCal/jCard names and values can no longer inject properties or break the stored object with CR/LF or other separators
 * Parsing and serializing no longer exhaust memory or CPU on crafted input: parameter tokens are read one at a time, parameter value lists serialize in linear time, and RRULE scans stop after a 400-year cycle
