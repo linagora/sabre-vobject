@@ -1231,4 +1231,47 @@ ICS;
         self::assertContains('mailto:a@x ACCEPTED', $attendees);
         self::assertNotContains('mailto:b@x ACCEPTED', $attendees);
     }
+
+    private const TWO_SERIES = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        ."BEGIN:VEVENT\r\nUID:%1\$s\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260101T100000Z\r\nSUMMARY:first\r\n"
+        ."RRULE:FREQ=DAILY;COUNT=5\r\nORGANIZER:mailto:o@x\r\nATTENDEE:mailto:a@x\r\nEND:VEVENT\r\n"
+        ."BEGIN:VEVENT\r\nUID:dup\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260101T150000Z\r\nSUMMARY:last\r\n"
+        ."RRULE:FREQ=DAILY;COUNT=5\r\nORGANIZER:mailto:o@x\r\nATTENDEE:mailto:b@x\r\nEND:VEVENT\r\n"
+        ."END:VCALENDAR\r\n";
+
+    /**
+     * The new instances are copied from the first master, the one the sender
+     * is checked against.
+     */
+    public function testReplyToAnInstanceIsCopiedFromTheMasterItIsCheckedAgainst(): void
+    {
+        $stored = Reader::read(sprintf(self::TWO_SERIES, 'dup'));
+        (new Broker())->processMessage(self::replyFrom('mailto:a@x', "RECURRENCE-ID:20260103T100000Z\r\n"), $stored);
+
+        $events = $stored->select('VEVENT');
+        self::assertCount(3, $events);
+        self::assertSame('first', (string) $events[2]->SUMMARY);
+        self::assertSame(['mailto:a@x'], array_map(strval(...), $events[2]->select('ATTENDEE')));
+        self::assertSame('ACCEPTED', (string) $events[2]->ATTENDEE['PARTSTAT']);
+    }
+
+    /**
+     * An instance of a series the sender does not attend is not added: neither
+     * one of the last of two masters, nor one of the only master with the UID
+     * of the REPLY, when the first master has another.
+     */
+    #[DataProvider('firstMasterUids')]
+    public function testReplyToAnInstanceOfAnotherMasterIsIgnored(string $firstUid): void
+    {
+        $stored = Reader::read(sprintf(self::TWO_SERIES, $firstUid));
+        $before = $stored->serialize();
+        (new Broker())->processMessage(self::replyFrom('mailto:a@x', "RECURRENCE-ID:20260103T150000Z\r\n"), $stored);
+
+        self::assertSame($before, $stored->serialize());
+    }
+
+    public static function firstMasterUids(): array
+    {
+        return ['same UID' => ['dup'], 'another UID' => ['other']];
+    }
 }
