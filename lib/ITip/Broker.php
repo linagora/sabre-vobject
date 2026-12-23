@@ -610,7 +610,7 @@ class Broker
                         }
                     }
                 }
-                if (!$attendeeFound) {
+                if (!$attendeeFound && $this->acceptPartyCrashers) {
                     // Adding a new attendee. The iTip documentation calls this
                     // a party crasher.
                     $attendee = $vevent->add('ATTENDEE', $itipMessage->sender, [
@@ -654,6 +654,10 @@ class Broker
                 }
             }
             if (!$attendeeFound) {
+                if (!$this->acceptPartyCrashers) {
+                    // Not an instance of the master the sender attends.
+                    continue;
+                }
                 // Adding a new attendee
                 $attendee = $newObject->add('ATTENDEE', $itipMessage->sender, [
                     'PARTSTAT' => $instance['partstat'],
@@ -693,14 +697,19 @@ class Broker
         // Each instance is a copy of the master, most of them only to read its
         // RECURRENCE-ID: they share the children of one copy of the master.
         $events = [];
-        $masters = [];
+        $master = null;
         foreach (null === $uid || '' === $uid ? [] : $existingObject->getByUID($uid) as $event) {
             if (!$event instanceof VEvent) {
                 continue;
             }
             if (!isset($event->{'RECURRENCE-ID'})) {
+                if ($master) {
+                    // The iterator would take the last master: the REPLY was
+                    // checked against the first one.
+                    continue;
+                }
                 $event = clone $event;
-                $masters[] = $event;
+                $master = $event;
             }
             $events[] = $event;
         }
@@ -710,9 +719,7 @@ class Broker
             // The series has no instance the reply could be about.
             return [];
         }
-        foreach ($masters as $master) {
-            $master->shareChildren();
-        }
+        $master?->shareChildren();
 
         // The RECURRENCE-ID of an instance is its start, written as the
         // master writes its DTSTART: a floating time is read back in the
