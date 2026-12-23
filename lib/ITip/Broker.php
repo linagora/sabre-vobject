@@ -310,7 +310,8 @@ class Broker
      * This is message from an organizer, and is either a new event
      * invite, or an update to an existing one.
      *
-     * @throws ITipException when an existing object is not organized by the sender
+     * @throws ITipException when an existing object is not organized by the sender,
+     *                       or was updated by a later message
      */
     protected function processMessageRequest(Message $itipMessage, ?VCalendar $existingObject = null): ?VCalendar
     {
@@ -323,6 +324,7 @@ class Broker
             }
         } else {
             $this->assertSenderOrganizesExistingObject($itipMessage, $existingObject);
+            $this->assertNotOlderThanExistingObject($itipMessage, $existingObject);
 
             // We need to update an existing object with all the new information.
             // We start by removing all non-VEVENT components (VTIMEZONE, etc.)
@@ -416,7 +418,8 @@ class Broker
      * attendee got removed from an event, or an event got cancelled
      * altogether.
      *
-     * @throws ITipException when the existing object is not organized by the sender
+     * @throws ITipException when the existing object is not organized by the sender,
+     *                       or was updated by a later message
      */
     protected function processMessageCancel(Message $itipMessage, ?VCalendar $existingObject = null): ?VCalendar
     {
@@ -425,7 +428,9 @@ class Broker
             // ignoring this message.
         } else {
             $this->assertSenderOrganizesExistingObject($itipMessage, $existingObject);
+            $this->assertNotOlderThanExistingObject($itipMessage, $existingObject);
 
+            $sent = self::lastDtStamp(self::events($itipMessage->message));
             $instancesToCancel = [];
 
             $cancelWholeEvent = false;
@@ -460,8 +465,7 @@ class Broker
                 // cancelled instead.
                 if ($cancelWholeEvent || (!$masterObject && isset($instancesToCancel[$recurIdTimestamp]))) {
                     $vevent->STATUS = 'CANCELLED';
-                    // A CANCEL without SEQUENCE has the default sequence 0.
-                    $vevent->SEQUENCE = $itipMessage->sequence ?? 0;
+                    self::recordCancel($vevent, $itipMessage->sequence, $sent);
                 } elseif (isset($instancesToCancel[$recurIdTimestamp])) {
                     $cancelledOverrides[] = $vevent;
                 }
@@ -509,6 +513,7 @@ class Broker
                     $exDates[] = $instance;
                 }
 
+                self::recordCancel($masterObject, $itipMessage->sequence, $sent);
                 $masterObject->remove('EXDATE');
 
                 $masterObject->add('EXDATE', array_values($exDates), $masterObject->DTSTART->hasTime() ? [] : ['VALUE' => 'DATE']);
@@ -1621,6 +1626,137 @@ class Broker
                 throw new ITipException('The ORGANIZER of the '.$itipMessage->method.' is not its sender.');
             }
         }
+    }
+
+    /**
+     * An organizer message (REQUEST or CANCEL) may not replace what a later
+     * one stored (RFC 5546 section 2.1.5): sent again, an earlier message of
+     * the organizer would bring back the event as it was.
+     *
+     * A lower SEQUENCE is accepted with a later DTSTAMP, which a message sent
+     * again cannot have: the clients of the attendees may raise the SEQUENCE
+     * of their copy, and those of the organizer may lower theirs. A message
+     * is as recent as the last DTSTAMP of its events.
+     *
+     * @throws ITipException
+     */
+    private function assertNotOlderThanExistingObject(Message $itipMessage, VCalendar $existingObject): void
+    {
+        $receivedEvents = self::events($itipMessage->message);
+        $sent = self::lastDtStamp($receivedEvents);
+        $storedEvents = self::events($existingObject);
+        $stamps = array_map(self::dtStamp(...), $storedEvents);
+        if (null !== $sent && !in_array(null, $stamps, true) && ([] === $stamps || $sent > max($stamps))) {
+            // Later than all that is stored.
+            return;
+        }
+
+        $received = self::eventsByInstance($receivedEvents);
+        $stored = self::eventsByInstance($storedEvents);
+        foreach ($storedEvents as $index => $vevent) {
+            $instance = self::instanceKey($vevent);
+            if (isset($received[$instance])) {
+                // The same event: its SEQUENCE tells the older one too.
+                $sameEvent = true;
+                $changes = [$received[$instance]];
+            } else {
+                // The master replaces or cancels the overrides too, and an
+                // override changes an instance of the master.
+                $sameEvent = false;
+                $changes = isset($received['master']) ? [$received['master']] : [];
+                if ($vevent === ($stored['master'] ?? null)) {
+                    $changes = array_diff_key($received, $stored);
+                }
+            }
+            $order = null === $sent || null === $stamps[$index] ? null : $sent <=> $stamps[$index];
+            $storedSequence = self::sequence($vevent) ?? 0;
+            foreach ($changes as $change) {
+                $sequence = self::sequence($change) ?? (int) $itipMessage->sequence;
+                if ($sequence > $storedSequence) {
+                    continue;
+                }
+                if (-1 === $order || ($sameEvent && $sequence < $storedSequence && 1 !== $order)) {
+                    throw new ITipException('The '.$itipMessage->method.' is older than the stored event.');
+                }
+            }
+        }
+    }
+
+    /**
+     * Gives an event the SEQUENCE and the DTSTAMP of the CANCEL of the event,
+     * or of one of its instances, for assertNotOlderThanExistingObject() to
+     * refuse the messages sent before it. It does not lower the stored ones.
+     */
+    private static function recordCancel(Component $vevent, ?int $sequence, ?string $sent): void
+    {
+        // A CANCEL without SEQUENCE has the default sequence 0.
+        $vevent->SEQUENCE = max($sequence ?? 0, self::sequence($vevent) ?? 0);
+        if (null !== $sent && $sent > self::dtStamp($vevent)) {
+            $vevent->DTSTAMP = $sent;
+        }
+    }
+
+    /**
+     * The last DTSTAMP of these events, or null if none has a valid one.
+     *
+     * @param Component[] $events
+     */
+    private static function lastDtStamp(array $events): ?string
+    {
+        return array_reduce($events, static fn (?string $last, Component $vevent) => max($last, self::dtStamp($vevent)));
+    }
+
+    /**
+     * The first event of each instance, by timestamp, 'master' for the master.
+     *
+     * @param Component[] $events
+     *
+     * @return array<int|string, Component>
+     */
+    private static function eventsByInstance(array $events): array
+    {
+        $byInstance = [];
+        foreach ($events as $vevent) {
+            $byInstance[self::instanceKey($vevent)] ??= $vevent;
+        }
+
+        return $byInstance;
+    }
+
+    /**
+     * The timestamp of the RECURRENCE-ID of an event, 'master' without one,
+     * 'invalid' when it is not a date.
+     */
+    private static function instanceKey(Component $vevent): int|string
+    {
+        try {
+            return self::recurrenceId($vevent)?->getTimestamp() ?? 'master';
+        } catch (InvalidDataException) {
+            return 'invalid';
+        }
+    }
+
+    /**
+     * The DTSTAMP of an event, a UTC date-time (RFC 5545 section 3.8.7.2)
+     * whose text sorts as its instant, or null if it is not one.
+     */
+    private static function dtStamp(Component $vevent): ?string
+    {
+        $dtStamp = $vevent->DTSTAMP;
+        $value = $dtStamp instanceof Property ? (string) $dtStamp->getValue() : '';
+
+        return preg_match('/^\d{8}T\d{6}Z$/D', $value) && DateTimeParser::isDateTime($value) ? $value : null;
+    }
+
+    /**
+     * The SEQUENCE of an event, or null if it has none. One that is not a
+     * number counts as 0, the default.
+     */
+    private static function sequence(Component $vevent): ?int
+    {
+        $sequence = $vevent->SEQUENCE;
+
+        return $sequence instanceof Property ? (int) $sequence->getValue() : null;
     }
 
     /**
