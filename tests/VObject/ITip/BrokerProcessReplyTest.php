@@ -1274,4 +1274,41 @@ ICS;
     {
         return ['same UID' => ['dup'], 'another UID' => ['other']];
     }
+
+    public static function repliesForSomeoneElse(): array
+    {
+        $someoneElse = 'ATTENDEE;PARTSTAT=DECLINED:mailto:b@x';
+
+        return [
+            'only someone else' => ['', $someoneElse],
+            'someone else first' => ['', "$someoneElse\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:a@x"],
+            'someone else last' => ['', "ATTENDEE;PARTSTAT=ACCEPTED:mailto:a@x\r\n$someoneElse"],
+            'an instance' => ["RECURRENCE-ID:20260103T100000Z\r\n", $someoneElse],
+            'a component named ATTENDEE' => ['', "ATTENDEE;PARTSTAT=ACCEPTED:mailto:a@x\r\nBEGIN:ATTENDEE\r\nEND:ATTENDEE"],
+        ];
+    }
+
+    /**
+     * The caller authenticates the sender, not the ATTENDEE of the message:
+     * the answer of one is not recorded as the answer of the other.
+     */
+    #[DataProvider('repliesForSomeoneElse')]
+    public function testReplyWithAnotherAttendeeThanItsSenderIsRefused(string $recurrenceId, string $attendees): void
+    {
+        $stored = Reader::read(sprintf(self::TWO_SERIES, 'dup'));
+        $before = $stored->serialize();
+        $reply = self::replyFrom('mailto:a@x', '');
+        $reply->message = Reader::read(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:dup\r\nDTSTAMP:20260101T000000Z\r\n"
+            .$recurrenceId."ORGANIZER:mailto:o@x\r\n$attendees\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+
+        try {
+            (new Broker())->processMessage($reply, $stored);
+            self::fail('The answer of another attendee was recorded.');
+        } catch (ITipException $e) {
+            self::assertSame('The ATTENDEE of the REPLY is not its sender.', $e->getMessage());
+        }
+        self::assertSame($before, $stored->serialize());
+    }
 }
