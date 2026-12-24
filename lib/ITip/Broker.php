@@ -46,6 +46,12 @@ use Sabre\VObject\Settings;
 class Broker
 {
     /**
+     * How far in the future, in seconds, a DTSTAMP may be: the clock of the
+     * sender may be ahead.
+     */
+    private const DTSTAMP_MARGIN = 86400;
+
+    /**
      * This setting determines whether the rules for the SCHEDULE-AGENT
      * parameter should be followed.
      *
@@ -320,7 +326,9 @@ class Broker
             // all the components from the invite.
             $existingObject = new VCalendar();
             foreach ($itipMessage->message->getComponents() as $component) {
-                $existingObject->add(clone $component);
+                $added = clone $component;
+                self::normalizeDtStamp($added);
+                $existingObject->add($added);
             }
         } else {
             $this->assertSenderOrganizesExistingObject($itipMessage, $existingObject);
@@ -402,6 +410,7 @@ class Broker
                 }
 
                 $added = clone $component;
+                self::normalizeDtStamp($added);
                 $existingObject->add($added);
                 $events[] = $added;
             }
@@ -1638,6 +1647,10 @@ class Broker
      * of their copy, and those of the organizer may lower theirs. A message
      * is as recent as the last DTSTAMP of its events.
      *
+     * A stored event without a usable DTSTAMP (see storedDtStamp()) does not
+     * refuse a dated message: its SEQUENCE alone, which may be a forged one,
+     * would refuse all the later messages of the organizer.
+     *
      * @throws ITipException
      */
     private function assertNotOlderThanExistingObject(Message $itipMessage, VCalendar $existingObject): void
@@ -1645,7 +1658,7 @@ class Broker
         $receivedEvents = self::events($itipMessage->message);
         $sent = self::lastDtStamp($receivedEvents);
         $storedEvents = self::events($existingObject);
-        $stamps = array_map(self::dtStamp(...), $storedEvents);
+        $stamps = array_map(self::storedDtStamp(...), $storedEvents);
         if (null !== $sent && !in_array(null, $stamps, true) && ([] === $stamps || $sent > max($stamps))) {
             // Later than all that is stored.
             return;
@@ -1675,7 +1688,7 @@ class Broker
                 if ($sequence > $storedSequence) {
                     continue;
                 }
-                if (-1 === $order || ($sameEvent && $sequence < $storedSequence && 1 !== $order)) {
+                if (-1 === $order || ($sameEvent && $sequence < $storedSequence && (null === $sent || 0 === $order))) {
                     throw new ITipException('The '.$itipMessage->method.' is older than the stored event.');
                 }
             }
@@ -1691,19 +1704,23 @@ class Broker
     {
         // A CANCEL without SEQUENCE has the default sequence 0.
         $vevent->SEQUENCE = max($sequence ?? 0, self::sequence($vevent) ?? 0);
-        if (null !== $sent && $sent > self::dtStamp($vevent)) {
+        if (null !== $sent && $sent > self::storedDtStamp($vevent)) {
             self::setDtStamp($vevent, $sent);
         }
     }
 
     /**
-     * The last DTSTAMP of these events, or null if none has a valid one.
+     * The last DTSTAMP of the events of a message, or null if none has a valid
+     * one. A message was not sent in the future: past the margin, the current
+     * time.
      *
      * @param Component[] $events
      */
     private static function lastDtStamp(array $events): ?string
     {
-        return array_reduce($events, static fn (?string $last, Component $vevent) => max($last, self::dtStamp($vevent)));
+        $last = array_reduce($events, static fn (?string $last, Component $vevent) => max($last, self::dtStamp($vevent)));
+
+        return self::isInTheFuture($last) ? gmdate('Ymd\\THis\\Z') : $last;
     }
 
     /**
@@ -1746,6 +1763,37 @@ class Broker
         $value = $dtStamp instanceof Property ? (string) $dtStamp->getValue() : '';
 
         return preg_match('/^\d{8}T\d{6}Z$/D', $value) && DateTimeParser::isDateTime($value) ? $value : null;
+    }
+
+    /**
+     * The DTSTAMP of a stored event, or null if it cannot be the date of a
+     * message: not valid, or in the future.
+     */
+    private static function storedDtStamp(Component $vevent): ?string
+    {
+        $dtStamp = self::dtStamp($vevent);
+
+        return self::isInTheFuture($dtStamp) ? null : $dtStamp;
+    }
+
+    /**
+     * Whether a DTSTAMP is past the margin left to the clock of the sender.
+     */
+    private static function isInTheFuture(?string $dtStamp): bool
+    {
+        return null !== $dtStamp && $dtStamp > gmdate('Ymd\\THis\\Z', time() + self::DTSTAMP_MARGIN);
+    }
+
+    /**
+     * Replaces the DTSTAMP of a component of a REQUEST by the current time when
+     * it is not usable, for assertNotOlderThanExistingObject() to order it with
+     * the next messages: one in the future would become usable later.
+     */
+    private static function normalizeDtStamp(Component $component): void
+    {
+        if ('VEVENT' === $component->name && isset($component->DTSTAMP) && null === self::storedDtStamp($component)) {
+            self::setDtStamp($component, gmdate('Ymd\\THis\\Z'));
+        }
     }
 
     /**
