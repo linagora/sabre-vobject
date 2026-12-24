@@ -1692,7 +1692,7 @@ class Broker
         // A CANCEL without SEQUENCE has the default sequence 0.
         $vevent->SEQUENCE = max($sequence ?? 0, self::sequence($vevent) ?? 0);
         if (null !== $sent && $sent > self::dtStamp($vevent)) {
-            $vevent->DTSTAMP = $sent;
+            self::setDtStamp($vevent, $sent);
         }
     }
 
@@ -1746,6 +1746,20 @@ class Broker
         $value = $dtStamp instanceof Property ? (string) $dtStamp->getValue() : '';
 
         return preg_match('/^\d{8}T\d{6}Z$/D', $value) && DateTimeParser::isDateTime($value) ? $value : null;
+    }
+
+    /**
+     * Sets the DTSTAMP of an event, which keeps its place among the properties.
+     */
+    private static function setDtStamp(Component $vevent, string $value): void
+    {
+        $dtStamp = $vevent->DTSTAMP;
+        // VALUE=TEXT gives it another class, and a TZID would remain.
+        if ($dtStamp instanceof Property\ICalendar\DateTime && [] === $dtStamp->parameters()) {
+            $dtStamp->setValue($value);
+        } else {
+            $vevent->DTSTAMP = $value;
+        }
     }
 
     /**
