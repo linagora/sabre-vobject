@@ -200,4 +200,107 @@ class BrokerProcessOlderMessageTest extends TestCase
             self::assertSame('20260101T000001Z', (string) $stored->VEVENT->DTSTAMP);
         }
     }
+
+    public static function unusableDtStamps(): array
+    {
+        return self::invalidDtStamps() + [
+            'none' => [null],
+            'last one' => ['99991231T235959Z'],
+            'in two days' => [gmdate('Ymd\THis\Z', time() + 2 * 86400)],
+        ];
+    }
+
+    /**
+     * A forged invitation cannot refuse the messages of the organizer that
+     * come after it, whatever its DTSTAMP and SEQUENCE.
+     */
+    #[DataProvider('unusableDtStamps')]
+    public function testAnInvitationWithoutAUsableDtStampIsReplaced(?string $dtStamp): void
+    {
+        foreach (['REQUEST', 'CANCEL'] as $method) {
+            $before = gmdate('Ymd\THis\Z');
+            $stored = (new Broker())->processMessage(self::message('REQUEST', self::event(self::MASTER, PHP_INT_MAX, $dtStamp, 'forged')));
+            if (null !== $dtStamp) {
+                self::assertGreaterThanOrEqual($before, (string) $stored->VEVENT->DTSTAMP);
+                self::assertLessThanOrEqual(gmdate('Ymd\THis\Z'), (string) $stored->VEVENT->DTSTAMP);
+            }
+
+            $later = self::event(self::MASTER, 0, gmdate('Ymd\THis\Z', time() + 5), 'new');
+            $stored = (new Broker())->processMessage(self::message($method, $later), $stored);
+            self::assertSame('CANCEL' === $method ? 'CANCELLED' : '', (string) $stored->VEVENT->STATUS);
+            self::assertSame('CANCEL' === $method ? 'forged' : 'new', (string) $stored->VEVENT->SUMMARY);
+        }
+    }
+
+    /**
+     * The same for an event stored before its DTSTAMP was checked.
+     */
+    #[DataProvider('unusableDtStamps')]
+    public function testAStoredEventWithoutAUsableDtStampIsReplaced(?string $dtStamp): void
+    {
+        foreach (['REQUEST', 'CANCEL'] as $method) {
+            $stored = self::calendar(self::event(self::MASTER, PHP_INT_MAX, $dtStamp, 'forged'));
+            $sent = gmdate('Ymd\THis\Z');
+            $stored = (new Broker())->processMessage(self::message($method, self::event(self::MASTER, 0, $sent, 'new')), $stored);
+
+            self::assertSame('CANCEL' === $method ? 'CANCELLED' : '', (string) $stored->VEVENT->STATUS);
+            self::assertSame($sent, (string) $stored->VEVENT->DTSTAMP);
+        }
+    }
+
+    public function testAnUpdateDoesNotStoreADtStampInTheFuture(): void
+    {
+        $stored = self::calendar(self::event(self::MASTER, 0, '20260101T000001Z', 'old'));
+        $update = self::event(self::MASTER, 1, '99991231T235959Z', 'new').self::event(self::OVERRIDE, 1, '99991231T235959Z', 'new');
+        $stored = (new Broker())->processMessage(self::message('REQUEST', $update), $stored);
+
+        self::assertCount(2, $stored->select('VEVENT'));
+        foreach ($stored->select('VEVENT') as $vevent) {
+            self::assertLessThanOrEqual(gmdate('Ymd\THis\Z'), (string) $vevent->DTSTAMP);
+        }
+    }
+
+    /**
+     * Its other events keep the date they had.
+     */
+    public function testAnUpdateOfAnInstanceDoesNotDateTheMaster(): void
+    {
+        $stored = self::calendar(self::event(self::MASTER, 0, '20260102T000000', 'old'));
+        $update = self::event(self::OVERRIDE, 1, '99991231T235959Z', 'new');
+        $stored = (new Broker())->processMessage(self::message('REQUEST', $update), $stored);
+
+        self::assertStringContainsString("DTSTAMP:20260102T000000\r\n", $stored->serialize());
+        self::assertStringNotContainsString('99991231', $stored->serialize());
+    }
+
+    /**
+     * The clock of an organizer may be days ahead: the message counts as sent
+     * now, whatever the date of its other events.
+     */
+    public function testAMessageInTheFutureIsNotOlder(): void
+    {
+        $events = static fn (string $dtStamp, int $sequence, string $summary) => self::event(self::MASTER, $sequence, $dtStamp, $summary)
+            .self::event(self::OVERRIDE, $sequence, '20260101T000001Z', 'x');
+        $future = gmdate('Ymd\THis\Z', time() + 2 * 86400);
+        foreach (['REQUEST', 'CANCEL'] as $method) {
+            $stored = self::calendar($events('20260101T000002Z', 5, 'old'));
+            $before = gmdate('Ymd\THis\Z');
+            $stored = (new Broker())->processMessage(self::message($method, $events($future, 1, 'new')), $stored);
+
+            self::assertSame('CANCEL' === $method ? 'CANCELLED' : '', (string) $stored->VEVENT->STATUS);
+            self::assertGreaterThanOrEqual($before, (string) $stored->VEVENT->DTSTAMP);
+            self::assertLessThanOrEqual(gmdate('Ymd\THis\Z'), (string) $stored->VEVENT->DTSTAMP);
+        }
+    }
+
+    /**
+     * The clock of the organizer may be ahead.
+     */
+    public function testADtStampSlightlyInTheFutureIsKept(): void
+    {
+        $sent = gmdate('Ymd\THis\Z', time() + 3600);
+        $stored = (new Broker())->processMessage(self::message('REQUEST', self::event(self::MASTER, 0, $sent, 'new')));
+
+        self::assertSame($sent, (string) $stored->VEVENT->DTSTAMP);
+    }
 }
