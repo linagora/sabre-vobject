@@ -543,7 +543,7 @@ class Broker
      * The message is a reply. This is for example an attendee telling
      * an organizer he accepted the invite, or declined it.
      *
-     * @throws ITipException                 when the REPLY has another ATTENDEE than its sender,
+     * @throws ITipException                 when the sender is not an ATTENDEE of the REPLY,
      *                                       when the sender is not an attendee and party crashers are refused,
      *                                       or when the REPLY is about more than Settings::$maxRecurrences instances
      * @throws InvalidDataException
@@ -566,17 +566,22 @@ class Broker
             // used a different format/timezone to express the event date-time.
             $recurIdDateTime = self::recurrenceId($vevent);
             $recurIdTimestamp = $recurIdDateTime ? $recurIdDateTime->getTimestamp() : 'master';
-            $attendee = $vevent->ATTENDEE;
-            if (!$attendee) {
+            if (!$vevent->ATTENDEE) {
                 // A reply without an attendee does not tell who replied.
                 continue;
             }
-            // Only the one who replies is an ATTENDEE of a REPLY (RFC 5546
-            // section 3.2.3): the answer of someone else is not the sender's.
+            // Only the one who replies should be an ATTENDEE of a REPLY (RFC
+            // 5546 section 3.2.3), but some list all those of the event: only
+            // the answer of the sender counts.
+            $attendee = null;
             foreach ($vevent->select('ATTENDEE') as $repliedAttendee) {
-                if (!$repliedAttendee instanceof Property || !self::isSameAddress($repliedAttendee, $itipMessage->sender)) {
-                    throw new ITipException('The ATTENDEE of the REPLY is not its sender.');
+                if ($repliedAttendee instanceof Property && self::isSameAddress($repliedAttendee, $itipMessage->sender)) {
+                    $attendee = $repliedAttendee;
+                    break;
                 }
+            }
+            if (!$attendee) {
+                throw new ITipException('The sender of the REPLY is not one of its ATTENDEEs.');
             }
             // These values are copied into the stored object, which is not
             // validated again: a PARTSTAT must be a token, and a request
