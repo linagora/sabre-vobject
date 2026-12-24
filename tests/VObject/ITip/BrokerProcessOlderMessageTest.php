@@ -131,6 +131,14 @@ class BrokerProcessOlderMessageTest extends TestCase
         self::assertSame(5, $stored->VEVENT->SEQUENCE->getValue());
     }
 
+    public function testACancelKeepsThePlaceOfTheDtStamp(): void
+    {
+        $stored = self::calendar(self::event(self::MASTER, 0, '20260101T000001Z', 'x', "LOCATION:y\r\n"));
+        (new Broker())->processMessage(self::message('CANCEL', self::event(self::MASTER, 1, '20260101T000002Z', 'x')), $stored);
+
+        self::assertStringContainsString("DTSTAMP:20260101T000002Z\r\nLOCATION:y\r\n", $stored->serialize());
+    }
+
     public static function messagesBeforeACancel(): array
     {
         $master = self::event(self::MASTER, 0, '20260101T000001Z', 'x');
