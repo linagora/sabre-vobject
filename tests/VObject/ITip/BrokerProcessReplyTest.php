@@ -1275,16 +1275,25 @@ ICS;
         return ['same UID' => ['dup'], 'another UID' => ['other']];
     }
 
+    private static function replyWithAttendees(string $recurrenceId, string $attendees): Message
+    {
+        $reply = self::replyFrom('mailto:a@x', '');
+        $reply->message = Reader::read(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:dup\r\nDTSTAMP:20260101T000000Z\r\n"
+            .$recurrenceId."ORGANIZER:mailto:o@x\r\n$attendees\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+
+        return $reply;
+    }
+
     public static function repliesForSomeoneElse(): array
     {
         $someoneElse = 'ATTENDEE;PARTSTAT=DECLINED:mailto:b@x';
 
         return [
-            'only someone else' => ['', $someoneElse],
-            'someone else first' => ['', "$someoneElse\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:a@x"],
-            'someone else last' => ['', "ATTENDEE;PARTSTAT=ACCEPTED:mailto:a@x\r\n$someoneElse"],
+            'the event' => ['', $someoneElse],
             'an instance' => ["RECURRENCE-ID:20260103T100000Z\r\n", $someoneElse],
-            'a component named ATTENDEE' => ['', "ATTENDEE;PARTSTAT=ACCEPTED:mailto:a@x\r\nBEGIN:ATTENDEE\r\nEND:ATTENDEE"],
+            'a component named ATTENDEE' => ['', "BEGIN:ATTENDEE\r\nEND:ATTENDEE"],
         ];
     }
 
@@ -1293,22 +1302,49 @@ ICS;
      * the answer of one is not recorded as the answer of the other.
      */
     #[DataProvider('repliesForSomeoneElse')]
-    public function testReplyWithAnotherAttendeeThanItsSenderIsRefused(string $recurrenceId, string $attendees): void
+    public function testReplyWithoutItsSenderAsAttendeeIsRefused(string $recurrenceId, string $attendees): void
     {
         $stored = Reader::read(sprintf(self::TWO_SERIES, 'dup'));
         $before = $stored->serialize();
-        $reply = self::replyFrom('mailto:a@x', '');
-        $reply->message = Reader::read(
-            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:dup\r\nDTSTAMP:20260101T000000Z\r\n"
-            .$recurrenceId."ORGANIZER:mailto:o@x\r\n$attendees\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-        );
 
         try {
-            (new Broker())->processMessage($reply, $stored);
+            (new Broker())->processMessage(self::replyWithAttendees($recurrenceId, $attendees), $stored);
             self::fail('The answer of another attendee was recorded.');
         } catch (ITipException $e) {
-            self::assertSame('The ATTENDEE of the REPLY is not its sender.', $e->getMessage());
+            self::assertSame('The sender of the REPLY is not one of its ATTENDEEs.', $e->getMessage());
         }
         self::assertSame($before, $stored->serialize());
+    }
+
+    public static function repliesWithOtherAttendees(): array
+    {
+        $sender = 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:a@x';
+        $someoneElse = 'ATTENDEE;PARTSTAT=DECLINED:mailto:b@x';
+
+        return [
+            'someone else first' => ["$someoneElse\r\n$sender"],
+            'someone else last' => ["$sender\r\n$someoneElse"],
+            'a component named ATTENDEE' => ["BEGIN:ATTENDEE\r\nEND:ATTENDEE\r\n$sender"],
+        ];
+    }
+
+    /**
+     * Some clients list all the attendees of the event: only the answer of the
+     * sender is recorded, wherever it is.
+     */
+    #[DataProvider('repliesWithOtherAttendees')]
+    public function testOnlyTheAnswerOfTheSenderIsRecorded(string $attendees): void
+    {
+        $stored = Reader::read(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:dup\r\nDTSTART:20260101T100000Z\r\nORGANIZER:mailto:o@x\r\n"
+            ."ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:b@x\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:a@x\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        $updated = (new Broker())->processMessage(self::replyWithAttendees('', $attendees), $stored);
+
+        $partstats = [];
+        foreach ($updated->VEVENT->ATTENDEE as $attendee) {
+            $partstats[(string) $attendee] = (string) $attendee['PARTSTAT'];
+        }
+        self::assertSame(['mailto:b@x' => 'NEEDS-ACTION', 'mailto:a@x' => 'ACCEPTED'], $partstats);
     }
 }
