@@ -475,9 +475,8 @@ class FreeBusyGenerator
                                 $times[] = [$startTime, $endTime, $fbType];
                             }
                         } catch (InvalidDataException) {
-                            // An event we cannot place gives no busy time: it must
-                            // not hide the ones of the other events.
-                            break;
+                            // What we cannot place gives no busy time: it must not
+                            // hide the instances before it, nor the other events.
                         }
 
                         foreach ($times as $time) {
