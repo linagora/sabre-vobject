@@ -402,69 +402,81 @@ class FreeBusyGenerator
                         /** @var VEvent $component */
                         $times = [];
 
-                        if ($component->RRULE || $component->RDATE || isset($overriddenUids[(string) $component->UID])) {
-                            try {
-                                $iterator = new EventIterator($object, (string) $component->UID, $this->timeZone);
-                            } catch (NoInstancesException) {
-                                // This event is recurring, but it doesn't have a single
-                                // instance. We are skipping this event from the output
-                                // entirely.
-                                unset($this->objects[$key]);
-                                break;
-                            }
+                        try {
+                            if ($component->RRULE || $component->RDATE || isset($overriddenUids[(string) $component->UID])) {
+                                try {
+                                    $iterator = new EventIterator($object, (string) $component->UID, $this->timeZone);
+                                } catch (NoInstancesException) {
+                                    // This event is recurring, but it doesn't have a single
+                                    // instance. We are skipping this event from the output
+                                    // entirely.
+                                    unset($this->objects[$key]);
+                                    break;
+                                }
 
-                            if ($this->start) {
-                                $iterator->fastForward($this->start);
-                            }
+                                if ($this->start) {
+                                    $iterator->fastForward($this->start);
+                                }
 
-                            $maxRecurrences = Settings::$maxRecurrences;
+                                $maxRecurrences = Settings::$maxRecurrences;
 
-                            while ($iterator->valid() && --$maxRecurrences) {
-                                $startTime = $iterator->getDTStart();
+                                while ($iterator->valid() && --$maxRecurrences) {
+                                    $startTime = $iterator->getDTStart();
+                                    if ($this->end && $startTime > $this->end) {
+                                        break;
+                                    }
+                                    $fbType = $this->getFbType($iterator->getCurrentOverride() ?? $component);
+                                    if (null !== $fbType) {
+                                        $times[] = [
+                                            $iterator->getDTStart(),
+                                            $iterator->getDTEnd(),
+                                            $fbType,
+                                        ];
+                                    }
+
+                                    $iterator->next();
+                                }
+                            } else {
+                                $fbType = $this->getFbType($component);
+                                if (null === $fbType) {
+                                    break;
+                                }
+                                // The class of these properties follows their VALUE parameter.
+                                if (!$component->DTSTART instanceof DateTime) {
+                                    throw new InvalidDataException('DTSTART must be a date or date-time value');
+                                }
+                                if (isset($component->DTEND) && !$component->DTEND instanceof DateTime) {
+                                    throw new InvalidDataException('DTEND must be a date or date-time value');
+                                }
+                                $startTime = $component->DTSTART->getDateTime($this->timeZone);
                                 if ($this->end && $startTime > $this->end) {
                                     break;
                                 }
-                                $fbType = $this->getFbType($iterator->getCurrentOverride() ?? $component);
-                                if (null !== $fbType) {
-                                    $times[] = [
-                                        $iterator->getDTStart(),
-                                        $iterator->getDTEnd(),
-                                        $fbType,
-                                    ];
+                                $endTime = null;
+                                if (isset($component->DTEND)) {
+                                    $endTime = $component->DTEND->getDateTime($this->timeZone);
+                                } elseif (isset($component->DURATION)) {
+                                    $duration = DateTimeParser::parseDuration((string) $component->DURATION);
+                                    $endTime = clone $startTime;
+                                    $endTime = $endTime->add($duration);
+                                } elseif (!$component->DTSTART->hasTime()) {
+                                    $endTime = clone $startTime;
+                                    $endTime = $endTime->modify('+1 day');
+                                } else {
+                                    // The event had no duration (0 seconds)
+                                    break;
+                                }
+                                if ($endTime <= $startTime) {
+                                    // A DTEND or DURATION before DTSTART: the
+                                    // event lasts 0 seconds, so it is never busy.
+                                    break;
                                 }
 
-                                $iterator->next();
+                                $times[] = [$startTime, $endTime, $fbType];
                             }
-                        } else {
-                            $fbType = $this->getFbType($component);
-                            if (null === $fbType) {
-                                break;
-                            }
-                            $startTime = $component->DTSTART->getDateTime($this->timeZone);
-                            if ($this->end && $startTime > $this->end) {
-                                break;
-                            }
-                            $endTime = null;
-                            if (isset($component->DTEND)) {
-                                $endTime = $component->DTEND->getDateTime($this->timeZone);
-                            } elseif (isset($component->DURATION)) {
-                                $duration = DateTimeParser::parseDuration((string) $component->DURATION);
-                                $endTime = clone $startTime;
-                                $endTime = $endTime->add($duration);
-                            } elseif (!$component->DTSTART->hasTime()) {
-                                $endTime = clone $startTime;
-                                $endTime = $endTime->modify('+1 day');
-                            } else {
-                                // The event had no duration (0 seconds)
-                                break;
-                            }
-                            if ($endTime <= $startTime) {
-                                // A DTEND or DURATION before DTSTART: the
-                                // event lasts 0 seconds, so it is never busy.
-                                break;
-                            }
-
-                            $times[] = [$startTime, $endTime, $fbType];
+                        } catch (InvalidDataException) {
+                            // What we cannot place gives no busy time: it must not
+                            // hide the instances before it, nor the other events.
                         }
 
                         foreach ($times as $time) {

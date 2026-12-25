@@ -754,6 +754,65 @@ ICS;
         );
     }
 
+    public static function unreadableEvents(): array
+    {
+        return [
+            'DTSTART is a period' => ['DTSTART;VALUE=PERIOD:20260105T100000Z/PT1H'],
+            'DTSTART is a text' => ['DTSTART;VALUE=TEXT:today'],
+            'no DTSTART' => ['SUMMARY:x'],
+            'DTSTART is not a date' => ['DTSTART:today'],
+            'DTEND is a period' => ["DTSTART:20260105T100000Z\r\nDTEND;VALUE=PERIOD:20260105T100000Z/PT1H"],
+            'DTEND is a text' => ["DTSTART:20260105T100000Z\r\nDTEND;VALUE=TEXT:later"],
+            'DTEND is not a date' => ["DTSTART:20260105T100000Z\r\nDTEND:later"],
+            'DURATION is not a duration' => ["DTSTART:20260105T100000Z\r\nDURATION:long"],
+            'recurring, DTSTART is a text' => ["DTSTART;VALUE=TEXT:today\r\nRRULE:FREQ=DAILY;COUNT=3"],
+            'recurring, no DTSTART' => ['RRULE:FREQ=DAILY;COUNT=3'],
+            'recurring, unknown rule' => ["DTSTART:20260105T100000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=SOMETIMES"],
+        ];
+    }
+
+    /**
+     * A stored event that cannot be read does not fail the whole report.
+     */
+    #[DataProvider('unreadableEvents')]
+    public function testUnreadableEventDoesNotHideBusyTime(string $lines): void
+    {
+        $event = static fn (string $uid, string $lines) => "BEGIN:VEVENT\r\nUID:$uid\r\nDTSTAMP:20260101T000000Z\r\n$lines\r\nEND:VEVENT\r\n";
+        $calendar = static fn (string $events) => Reader::read("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//a//EN\r\n{$events}END:VCALENDAR\r\n");
+        $generator = new FreeBusyGenerator(
+            new \DateTimeImmutable('2026-01-01T00:00:00Z'),
+            new \DateTimeImmutable('2026-03-03T00:00:00Z'),
+            [
+                // Followed by an event of the same object, then of another one.
+                $calendar($event('a', $lines).$event('b', "DTSTART:20260106T100000Z\r\nDTEND:20260106T110000Z")),
+                $calendar($event('c', "DTSTART:20260107T100000Z\r\nDTEND:20260107T110000Z")),
+            ]
+        );
+        self::assertSame(
+            ['20260106T100000Z/20260106T110000Z', '20260107T100000Z/20260107T110000Z'],
+            array_map(strval(...), $generator->getResult()->VFREEBUSY->select('FREEBUSY'))
+        );
+    }
+
+    /**
+     * An override that cannot be read does not hide the instances before it.
+     */
+    public function testUnreadableOverrideKeepsTheInstancesBeforeIt(): void
+    {
+        $generator = new FreeBusyGenerator(
+            new \DateTimeImmutable('2026-01-01T00:00:00Z'),
+            new \DateTimeImmutable('2026-03-03T00:00:00Z'),
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//a//EN\r\n"
+            ."BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260105T100000Z\r\nDTEND:20260105T110000Z\r\nRRULE:FREQ=DAILY;COUNT=5\r\nEND:VEVENT\r\n"
+            ."BEGIN:VEVENT\r\nUID:a\r\nRECURRENCE-ID:20260108T100000Z\r\nDTSTART:20260108T100000Z\r\nDTEND:later\r\nEND:VEVENT\r\n"
+            ."END:VCALENDAR\r\n"
+        );
+        self::assertSame(
+            ['20260105T100000Z/20260105T110000Z', '20260106T100000Z/20260106T110000Z', '20260107T100000Z/20260107T110000Z'],
+            array_map(strval(...), $generator->getResult()->VFREEBUSY->select('FREEBUSY'))
+        );
+    }
+
     /**
      * An AVAILABLE with neither DTEND nor DURATION makes no time free.
      */
