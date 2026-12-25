@@ -13,6 +13,8 @@ use Sabre\Xml;
  * @copyright Copyright (C) fruux GmbH (https://fruux.com/)
  * @author Evert Pot (http://evertpot.com/)
  * @license http://sabre.io/license/ Modified BSD License
+ *
+ * @property Property\FlatText UID
  */
 class Component extends Node
 {
@@ -20,17 +22,38 @@ class Component extends Node
      * Component name.
      *
      * This will contain a string such as VEVENT, VTODO, VCALENDAR, VCARD.
-     *
-     * @var string
      */
-    public $name;
+    public string $name;
 
     /**
      * A list of properties and/or sub-components.
      *
-     * @var array
+     * @var array<string, Component|Property>
      */
-    protected $children = [];
+    protected array $children = [];
+
+    /**
+     * The names in $children whose nodes are shared with the copies of this
+     * component, see shareChildren().
+     *
+     * @var array<string, true>
+     */
+    private array $sharedNames = [];
+
+    /**
+     * Where childKey() starts to look for the first child left of a name: the
+     * places before it are those of removed children.
+     *
+     * @var array<string, int>
+     */
+    private array $firstKeys = [];
+
+    /**
+     * Bumped when a VTIMEZONE child, or the TZID of a VTIMEZONE child, is
+     * added or removed: TimeZoneUtil indexes the VTIMEZONEs of a document by
+     * TZID, and rebuilds its index when this changes.
+     */
+    private int $vtimezoneRevision = 0;
 
     /**
      * Creates a new component.
@@ -43,14 +66,11 @@ class Component extends Node
      * an iCalendar object, this may be something like CALSCALE:GREGORIAN. To
      * ensure that this does not happen, set $defaults to false.
      *
-     * @param Document $root
-     * @param string   $name     such as VCALENDAR, VEVENT
-     * @param array    $children
-     * @param bool     $defaults
+     * @param string|null $name such as VCALENDAR, VEVENT
      */
-    public function __construct(Document $root, $name, array $children = [], $defaults = true)
+    public function __construct(Document $root, ?string $name, array $children = [], bool $defaults = true)
     {
-        $this->name = strtoupper($name);
+        $this->name = isset($name) ? strtoupper($name) : '';
         $this->root = $root;
 
         if ($defaults) {
@@ -99,10 +119,8 @@ class Component extends Node
      * add($name, $value, array $parameters = []) // Adds a new property
      * add($name, array $children = []) // Adds a new component
      * by name.
-     *
-     * @return Node
      */
-    public function add()
+    public function add(): Node
     {
         $arguments = func_get_args();
 
@@ -111,14 +129,27 @@ class Component extends Node
                 throw new \InvalidArgumentException('The second argument must not be specified, when passing a VObject Node');
             }
             $arguments[0]->parent = $this;
+            // The node now belongs to this document (it may come from
+            // another one, e.g. a clone of one of its components).
+            if (!$arguments[0] instanceof Document && $arguments[0]->root !== $this->root) {
+                $arguments[0]->setRoot($this->root);
+            }
             $newNode = $arguments[0];
         } elseif (is_string($arguments[0])) {
             $newNode = call_user_func_array([$this->root, 'create'], $arguments);
+            // As for a node passed in: a VTIMEZONE added by name must tell
+            // the document when its TZID or observances change.
+            $newNode->parent = $this;
         } else {
             throw new \InvalidArgumentException('The first argument must either be a \\Sabre\\VObject\\Node or a string');
         }
 
+        /** @var Component|Property|Parameter $newNode */
         $name = $newNode->name;
+        $this->vtimezoneChanged($name);
+        if ($this->sharedNames) {
+            $this->ownChildren($name);
+        }
         if (isset($this->children[$name])) {
             $this->children[$name][] = $newNode;
         } else {
@@ -138,59 +169,211 @@ class Component extends Node
      *
      * @param string|Property|Component $item
      */
-    public function remove($item)
+    public function remove($item): void
     {
         if (is_string($item)) {
-            // If there's no dot in the name, it's an exact property name and
+            // If there's no dot in the name, it's an exact property name,
             // we can just wipe out all those properties.
             //
-            if (false === strpos($item, '.')) {
-                unset($this->children[strtoupper($item)]);
+            if (!str_contains($item, '.')) {
+                $this->vtimezoneChanged(strtoupper($item));
+                $name = strtoupper($item);
+                unset($this->children[$name], $this->sharedNames[$name], $this->firstKeys[$name]);
 
                 return;
             }
             // If there was a dot, we need to ask select() to help us out and
             // then we just call remove recursively.
-            foreach ($this->select($item) as $child) {
-                $this->remove($child);
-            }
+            $this->removeChildren($this->select($item));
         } else {
-            foreach ($this->select($item->name) as $k => $child) {
-                if ($child === $item) {
-                    unset($this->children[$item->name][$k]);
+            // add() files a node under its exact name, which may hold
+            // characters select() would interpret (e.g. a dot).
+            // Searched before the unset, so that the list is not copied
+            // while it is iterated.
+            $k = $this->childKey($item);
+            if (false !== $k) {
+                $this->vtimezoneChanged($item->name);
+                unset($this->children[$item->name][$k]);
 
-                    return;
-                }
+                return;
             }
+
+            throw new \InvalidArgumentException('The item you passed to remove() was not a child of this component');
+        }
+    }
+
+    /**
+     * The key of a child in the list of its name, or false if it is not a
+     * child of this component.
+     *
+     * The first one left is looked at first: when the children are removed in
+     * their order, array_search() goes through the place of each one already
+     * removed.
+     *
+     * @param Component|Property|null $item remove() has no type: anything that
+     *                                      is not a node is not a child
+     */
+    private function childKey(mixed $item): int|false
+    {
+        $name = (string) $item->name;
+        if (!isset($this->children[$name]) || [] === $this->children[$name]) {
+            return false;
+        }
+        $this->ownChildren($name);
+        $first = $this->firstKeys[$name] ?? 0;
+        $last = array_key_last($this->children[$name]);
+        while ($first < $last && !isset($this->children[$name][$first])) {
+            ++$first;
+        }
+        $this->firstKeys[$name] = $first;
+        if (($this->children[$name][$first] ?? null) === $item) {
+            return $first;
         }
 
-        throw new \InvalidArgumentException('The item you passed to remove() was not a child of this component');
+        return array_search($item, $this->children[$name], true);
+    }
+
+    /**
+     * Removes several children at once, in one pass over each list of
+     * children of the same name: removing n of them one by one with remove()
+     * costs O(n²).
+     *
+     * @internal
+     *
+     * @param Node[] $items
+     */
+    public function removeChildren(array $items): void
+    {
+        $removed = [];
+        foreach ($items as $item) {
+            $removed[$item->name][spl_object_id($item)] = true;
+        }
+        $groups = [];
+        foreach ($removed as $name => $ids) {
+            $this->ownChildren((string) $name);
+            $found = [];
+            $groups[$name] = array_filter(
+                $this->children[$name] ?? [],
+                static function (Node $child) use ($ids, &$found) {
+                    $id = spl_object_id($child);
+                    if (!isset($ids[$id])) {
+                        return true;
+                    }
+                    // A node added twice is filed twice, and removed with
+                    // all its copies.
+                    $found[$id] = true;
+
+                    return false;
+                }
+            );
+            if (count($found) !== count($ids)) {
+                throw new \InvalidArgumentException('The item you passed to removeChildren() was not a child of this component');
+            }
+        }
+        // Nothing is removed unless all of them are children.
+        foreach ($groups as $name => $kept) {
+            $this->vtimezoneChanged((string) $name);
+            $this->children[$name] = $kept;
+            unset($this->firstKeys[$name]);
+        }
     }
 
     /**
      * Returns a flat list of all the properties and components in this
      * component.
-     *
-     * @return array
      */
-    public function children()
+    public function children(): array
     {
-        $result = [];
-        foreach ($this->children as $childGroup) {
-            $result = array_merge($result, $childGroup);
-        }
+        $this->ownAllChildren();
 
-        return $result;
+        return $this->allChildren();
+    }
+
+    /**
+     * children(), without copying the shared ones: they must not be returned
+     * nor changed.
+     *
+     * @return list<Component|Property>
+     */
+    private function allChildren(): array
+    {
+        // One merge of all the groups: merging them one at a time copies
+        // the list built so far for each name, quadratic in their number.
+        return $this->children ? array_merge(...array_values($this->children)) : [];
+    }
+
+    /**
+     * Shares the children of this component with its copies: cloning it no
+     * longer copies them. A component, this one included, gets copies of its
+     * own of the children of a name when they are first read or changed,
+     * which makes many copies of the same component cost little when most of
+     * their children are only serialized.
+     *
+     * The shared nodes must not be changed any more: call this on a component
+     * none of whose children is referenced elsewhere.
+     *
+     * Only for the classes of the library: another one, see
+     * Document::$componentMap, may read $children itself, or override
+     * children(). Its copies keep being full ones.
+     *
+     * @internal
+     */
+    public function shareChildren(): void
+    {
+        if (!in_array(static::class, [self::class, Component\VEvent::class, Component\VTimeZone::class], true)) {
+            return;
+        }
+        $this->sharedNames = array_fill_keys(array_keys($this->children), true);
+    }
+
+    /**
+     * Gives this component its own copies of its children of that name, if
+     * they are shared.
+     */
+    private function ownChildren(string $name): void
+    {
+        if (!isset($this->sharedNames[$name])) {
+            return;
+        }
+        unset($this->sharedNames[$name]);
+        $copies = [];
+        $copyOf = [];
+        foreach ($this->children[$name] as $key => $child) {
+            $copy = clone $child;
+            $copy->parent = $this;
+            $copy->setRoot($this->root);
+            $copies[$key] = $copy;
+            $copyOf[spl_object_id($child)] = $copy;
+        }
+        foreach ($copies as $copy) {
+            // Set by __get(): it goes over the copies too.
+            if (null !== $copy->iterator) {
+                $copy->iterator = new ElementList(array_map(
+                    static fn (Node $node) => $copyOf[spl_object_id($node)] ?? $node,
+                    $copy->iterator->getArrayCopy()
+                ));
+            }
+        }
+        $this->children[$name] = $copies;
+    }
+
+    /**
+     * For a method that gives out the nodes of $children itself.
+     */
+    protected function ownAllChildren(): void
+    {
+        foreach (array_keys($this->sharedNames) as $name) {
+            $this->ownChildren($name);
+        }
     }
 
     /**
      * This method only returns a list of sub-components. Properties are
      * ignored.
-     *
-     * @return array
      */
-    public function getComponents()
+    public function getComponents(): array
     {
+        $this->ownAllChildren();
         $result = [];
 
         foreach ($this->children as $childGroup) {
@@ -213,45 +396,43 @@ class Component extends Node
      * search for a property in a specific group, you can select on the entire
      * string ("HOME.EMAIL"). If you want to search on a specific property that
      * has not been assigned a group, specify ".EMAIL".
-     *
-     * @param string $name
-     *
-     * @return array
      */
-    public function select($name)
+    public function select(string $name): array
     {
         $group = null;
         $name = strtoupper($name);
-        if (false !== strpos($name, '.')) {
-            list($group, $name) = explode('.', $name, 2);
+        if (str_contains($name, '.')) {
+            [$group, $name] = explode('.', $name, 2);
         }
         if ('' === $name) {
             $name = null;
         }
 
         if (!is_null($name)) {
-            $result = isset($this->children[$name]) ? $this->children[$name] : [];
+            if ($this->sharedNames) {
+                $this->ownChildren($name);
+            }
+            $result = $this->children[$name] ?? [];
 
             if (is_null($group)) {
                 return $result;
-            } else {
-                // If we have a group filter as well, we need to narrow it down
-                // more.
-                return array_filter(
-                    $result,
-                    function ($child) use ($group) {
-                        return $child instanceof Property && strtoupper($child->group) === $group;
-                    }
-                );
             }
+
+            // If we have a group filter as well, we need to narrow it down
+            // more.
+            return array_filter(
+                $result,
+                fn ($child) => $child instanceof Property && (null !== $child->group ? strtoupper($child->group) : '') === $group
+            );
         }
 
         // If we got to this point, it means there was no 'name' specified for
         // searching, implying that this is a group-only search.
+        $this->ownAllChildren();
         $result = [];
         foreach ($this->children as $childGroup) {
             foreach ($childGroup as $child) {
-                if ($child instanceof Property && strtoupper($child->group) === $group) {
+                if ($child instanceof Property && (null !== $child->group ? strtoupper($child->group) : '') === $group) {
                     $result[] = $child;
                 }
             }
@@ -262,10 +443,8 @@ class Component extends Node
 
     /**
      * Turns the object back into a serialized blob.
-     *
-     * @return string
      */
-    public function serialize()
+    public function serialize(): string
     {
         $str = 'BEGIN:'.$this->name."\r\n";
 
@@ -276,7 +455,7 @@ class Component extends Node
          *
          * A higher score means the item will be lower in the list.
          * To avoid score collisions, each "score category" has a reasonable
-         * space to accomodate elements. The $key is added to the $score to
+         * space to accommodate elements. The $key is added to the $score to
          * preserve the original relative order of elements.
          *
          * @param int   $key
@@ -284,42 +463,39 @@ class Component extends Node
          *
          * @return int
          */
-        $sortScore = function ($key, $array) {
+        $sortScore = function (int $key, array $array): ?int {
             if ($array[$key] instanceof Component) {
                 // We want to encode VTIMEZONE first, this is a personal
                 // preference.
                 if ('VTIMEZONE' === $array[$key]->name) {
                     $score = 300000000;
-
-                    return $score + $key;
                 } else {
                     $score = 400000000;
-
-                    return $score + $key;
                 }
-            } else {
-                // Properties get encoded first
-                // VCARD version 4.0 wants the VERSION property to appear first
-                if ($array[$key] instanceof Property) {
-                    if ('VERSION' === $array[$key]->name) {
-                        $score = 100000000;
 
-                        return $score + $key;
-                    } else {
-                        // All other properties
-                        $score = 200000000;
-
-                        return $score + $key;
-                    }
-                }
+                return $score + $key;
             }
+            // Properties get encoded first
+            // VCARD version 4.0 wants the VERSION property to appear first
+            if ($array[$key] instanceof Property) {
+                if ('VERSION' === $array[$key]->name) {
+                    $score = 100000000;
+                } else {
+                    // All other properties
+                    $score = 200000000;
+                }
+
+                return $score + $key;
+            }
+
+            return 0;
         };
 
-        $children = $this->children();
+        $children = $this->sharedNames ? $this->allChildren() : $this->children();
         $tmp = $children;
         uksort(
             $children,
-            function ($a, $b) use ($sortScore, $tmp) {
+            function ($a, $b) use ($sortScore, $tmp): int {
                 $sA = $sortScore($a, $tmp);
                 $sB = $sortScore($b, $tmp);
 
@@ -338,11 +514,11 @@ class Component extends Node
     /**
      * This method returns an array, with the representation as it should be
      * encoded in JSON. This is used to create jCard or jCal documents.
-     *
-     * @return array
      */
-    public function jsonSerialize()
+    #[\ReturnTypeWillChange]
+    public function jsonSerialize(): array
     {
+        $this->ownAllChildren();
         $components = [];
         $properties = [];
 
@@ -369,8 +545,9 @@ class Component extends Node
      *
      * @param Xml\Writer $writer XML writer
      */
-    public function xmlSerialize(Xml\Writer $writer)
+    public function xmlSerialize(Xml\Writer $writer): void
     {
+        $this->ownAllChildren();
         $components = [];
         $properties = [];
 
@@ -386,7 +563,7 @@ class Component extends Node
 
         $writer->startElement(strtolower($this->name));
 
-        if (!empty($properties)) {
+        if ([] !== $properties) {
             $writer->startElement('properties');
 
             foreach ($properties as $property) {
@@ -396,7 +573,7 @@ class Component extends Node
             $writer->endElement();
         }
 
-        if (!empty($components)) {
+        if ([] !== $components) {
             $writer->startElement('components');
 
             foreach ($components as $component) {
@@ -411,10 +588,8 @@ class Component extends Node
 
     /**
      * This method should return a list of default property values.
-     *
-     * @return array
      */
-    protected function getDefaults()
+    protected function getDefaults(): array
     {
         return [];
     }
@@ -431,11 +606,9 @@ class Component extends Node
      *
      * $event = $calendar->VEVENT;
      *
-     * @param string $name
-     *
-     * @return Property
+     * @return Property|Component
      */
-    public function __get($name)
+    public function __get(string $name): ?Node
     {
         if ('children' === $name) {
             throw new \RuntimeException('Starting sabre/vobject 4.0 the children property is now protected. You should use the children() method instead');
@@ -443,25 +616,24 @@ class Component extends Node
 
         $matches = $this->select($name);
         if (0 === count($matches)) {
-            return;
-        } else {
-            $firstMatch = current($matches);
-            /* @var $firstMatch Property */
-            $firstMatch->setIterator(new ElementList(array_values($matches)));
-
-            return $firstMatch;
+            return null;
         }
+        $firstMatch = current($matches);
+        /* @var $firstMatch Property */
+        $firstMatch->setIterator(new ElementList(array_values($matches)));
+
+        return $firstMatch;
     }
 
     /**
      * This method checks if a sub-element with the specified name exists.
-     *
-     * @param string $name
-     *
-     * @return bool
      */
-    public function __isset($name)
+    public function __isset(string $name): bool
     {
+        if (isset($this->sharedNames[strtoupper($name)])) {
+            // Nothing is returned: they stay shared.
+            return count($this->children[strtoupper($name)]) > 0;
+        }
         $matches = $this->select($name);
 
         return count($matches) > 0;
@@ -475,11 +647,8 @@ class Component extends Node
      *
      * If the item already exists, it will be removed. If you want to add
      * a new item with the same name, always use the add() method.
-     *
-     * @param string $name
-     * @param mixed  $value
      */
-    public function __set($name, $value)
+    public function __set(string $name, $value): void
     {
         $name = strtoupper($name);
         $this->remove($name);
@@ -493,15 +662,26 @@ class Component extends Node
     /**
      * Removes all properties and components within this component with the
      * specified name.
-     *
-     * @param string $name
      */
-    public function __unset($name)
+    public function __unset(string $name): void
     {
         $this->remove($name);
     }
 
     /* }}} */
+
+    protected function setRoot(?Component $root): void
+    {
+        parent::setRoot($root);
+        foreach ($this->children as $childName => $childGroup) {
+            if (isset($this->sharedNames[$childName])) {
+                continue;
+            }
+            foreach ($childGroup as $child) {
+                $child->setRoot($root);
+            }
+        }
+    }
 
     /**
      * This method is automatically called when the object is cloned.
@@ -509,7 +689,13 @@ class Component extends Node
      */
     public function __clone()
     {
+        if (null !== self::$cloneRoot) {
+            $this->root = self::$cloneRoot;
+        }
         foreach ($this->children as $childName => $childGroup) {
+            if (isset($this->sharedNames[$childName])) {
+                continue;
+            }
             foreach ($childGroup as $key => $child) {
                 $clonedChild = clone $child;
                 $clonedChild->parent = $this;
@@ -537,10 +723,8 @@ class Component extends Node
      *
      * See the VEVENT implementation for getValidationRules for a more complex
      * example.
-     *
-     * @var array
      */
-    public function getValidationRules()
+    public function getValidationRules(): array
     {
         return [];
     }
@@ -564,28 +748,44 @@ class Component extends Node
      *   1 - The issue was repaired (only happens if REPAIR was turned on).
      *   2 - A warning.
      *   3 - An error.
-     *
-     * @param int $options
-     *
-     * @return array
      */
-    public function validate($options = 0)
+    public function validate(int $options = 0): array
     {
         $rules = $this->getValidationRules();
         $defaults = $this->getDefaults();
 
         $propertyCounters = [];
 
-        $messages = [];
+        // The lists are merged once: merging them one at a time is
+        // quadratic when each child has a message.
+        $messageLists = [];
+        // The properties whose name is repaired, removed in one step.
+        $replaced = [];
 
         foreach ($this->children() as $child) {
-            $name = strtoupper($child->name);
-            if (!isset($propertyCounters[$name])) {
-                $propertyCounters[$name] = 1;
-            } else {
-                ++$propertyCounters[$name];
+            if ($child instanceof Property) {
+                // Done here, so that only the node in the tree is validated.
+                [$replacement, $nameMessages] = $child->nameReplacement($options);
+                $messageLists[] = $nameMessages;
+                if (null === $replacement) {
+                    continue;
+                }
+                if ($replacement !== $child) {
+                    $this->add($replacement);
+                    $replaced[] = $child;
+                    $child = $replacement;
+                }
             }
-            $messages = array_merge($messages, $child->validate($options));
+            $messageLists[] = $child->validate($options);
+        }
+        $this->removeChildren($replaced);
+        $messages = array_merge([], ...$messageLists);
+
+        // Counting once the children are validated, as a child may remove
+        // itself while repairing (e.g. an RRULE without FREQ).
+        foreach ($this->children() as $child) {
+            $name = strtoupper((string) $child->name);
+            $propertyCounters[$name] = ($propertyCounters[$name] ?? 0) + 1;
         }
 
         foreach ($rules as $propName => $rule) {
@@ -602,9 +802,29 @@ class Component extends Node
                 case '1':
                     if (!isset($propertyCounters[$propName]) || 1 !== $propertyCounters[$propName]) {
                         $repaired = false;
-                        if ($options & self::REPAIR && isset($defaults[$propName])) {
-                            $this->add($propName, $defaults[$propName]);
-                            $repaired = true;
+                        if ($options & self::REPAIR) {
+                            if (!isset($propertyCounters[$propName])) {
+                                // A missing property gets its default.
+                                if (isset($defaults[$propName])) {
+                                    $this->add($propName, $defaults[$propName]);
+                                    $repaired = true;
+                                }
+                            } else {
+                                // Duplicates are only merged when they are
+                                // all the same; adding a default would just
+                                // add one more copy.
+                                $properties = $this->select($propName);
+                                $serialized = array_map(fn (Node $property) => $property->serialize(), $properties);
+                                if (1 === count(array_unique($serialized))) {
+                                    // The first one is kept in place, the
+                                    // others dropped in one step: removing
+                                    // them one by one is quadratic.
+                                    $this->vtimezoneChanged($propName);
+                                    $this->children[$propName] = [reset($properties)];
+                                    unset($this->firstKeys[$propName]);
+                                    $repaired = true;
+                                }
+                            }
                         }
                         $messages[] = [
                             'level' => $repaired ? 1 : 3,
@@ -631,7 +851,11 @@ class Component extends Node
                         // We try to repair the same property appearing multiple times with the exact same value
                         // by removing the duplicates and keeping only one property
                         if ($options & self::REPAIR) {
-                            $properties = array_unique($this->select($propName), SORT_REGULAR);
+                            $properties = [];
+                            foreach ($this->select($propName) as $property) {
+                                $properties[self::duplicateKey($property)] ??= $property;
+                            }
+                            $properties = array_values($properties);
 
                             if (1 === count($properties)) {
                                 $this->remove($propName);
@@ -655,19 +879,69 @@ class Component extends Node
     }
 
     /**
+     * Two nodes are duplicates when they are written the same way, whatever
+     * the order of their parameters. Comparing the objects would also compare
+     * the line they were read from, and it cycles through the parent of a
+     * parameter on a clone.
+     */
+    /**
+     * @internal for TimeZoneUtil: changes when a VTIMEZONE child, the TZID or
+     * an observance (STANDARD, DAYLIGHT) of one, or the TZOFFSETTO of such an
+     * observance, is added or removed. A value changed in place (setValue())
+     * does not change it.
+     */
+    public function getVTimeZoneRevision(): int
+    {
+        return $this->vtimezoneRevision;
+    }
+
+    private function vtimezoneChanged(string $childName): void
+    {
+        $childName = strtoupper($childName);
+        if ('VTIMEZONE' === $childName) {
+            ++$this->vtimezoneRevision;
+        } elseif ($this instanceof Component\VTimeZone && $this->parent instanceof self) {
+            // The TZID and the observances tell which zone it is.
+            if (in_array($childName, ['TZID', 'STANDARD', 'DAYLIGHT'], true)) {
+                ++$this->parent->vtimezoneRevision;
+            }
+        } elseif ('TZOFFSETTO' === $childName && in_array(strtoupper($this->name), ['STANDARD', 'DAYLIGHT'], true)
+            && $this->parent instanceof Component\VTimeZone && $this->parent->parent instanceof self) {
+            ++$this->parent->parent->vtimezoneRevision;
+        }
+    }
+
+    private static function duplicateKey(Node $node): string
+    {
+        if (!$node instanceof Property) {
+            return $node->serialize();
+        }
+        $parameters = array_map(static fn (Parameter $parameter) => $parameter->serialize(), $node->parameters);
+        sort($parameters);
+
+        return implode(';', [(string) $node->group, (string) $node->name, ...$parameters]).':'.$node->getRawMimeDirValue();
+    }
+
+    /**
      * Call this method on a document if you're done using it.
      *
      * It's intended to remove all circular references, so PHP can easily clean
      * it up.
      */
-    public function destroy()
+    public function destroy(): void
     {
         parent::destroy();
-        foreach ($this->children as $childGroup) {
+        foreach ($this->children as $childName => $childGroup) {
+            if (isset($this->sharedNames[$childName])) {
+                continue;
+            }
             foreach ($childGroup as $child) {
                 $child->destroy();
             }
         }
         $this->children = [];
+        $this->sharedNames = [];
+        $this->firstKeys = [];
+        ++$this->vtimezoneRevision;
     }
 }
