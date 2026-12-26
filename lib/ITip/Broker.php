@@ -52,6 +52,14 @@ class Broker
     private const DTSTAMP_MARGIN = 86400;
 
     /**
+     * The parameter of an ATTENDEE of the organizer's copy telling the last
+     * REPLY applied to it: its DTSTAMP, its SEQUENCE (empty without one) and
+     * the instance it answers (a timestamp, or master), separated by slashes.
+     * It is not sent to the attendees.
+     */
+    private const LAST_REPLY = 'X-LAST-REPLY';
+
+    /**
      * This setting determines whether the rules for the SCHEDULE-AGENT
      * parameter should be followed.
      *
@@ -545,7 +553,8 @@ class Broker
      *
      * @throws ITipException                 when the sender is not an ATTENDEE of the REPLY,
      *                                       when the sender is not an attendee and party crashers are refused,
-     *                                       or when the REPLY is about more than Settings::$maxRecurrences instances
+     *                                       when the REPLY is about more than Settings::$maxRecurrences instances,
+     *                                       or when it is older than what is stored
      * @throws InvalidDataException
      * @throws MaxInstancesExceededException
      */
@@ -593,6 +602,7 @@ class Broker
             $instances[$recurIdTimestamp] = [
                 'partstat' => $partstat,
                 'recurIdDateTime' => $recurIdDateTime,
+                'sequence' => self::sequence($vevent) ?? $itipMessage->sequence,
             ];
             if (isset($vevent->{'REQUEST-STATUS'})) {
                 [$statusCode] = explode(';', (string) $vevent->{'REQUEST-STATUS'}->getValue());
@@ -611,6 +621,9 @@ class Broker
         if (!$this->acceptPartyCrashers) {
             $this->assertSenderAttendsRepliedInstances($itipMessage, $existingObject, array_keys($instances));
         }
+
+        $sent = self::replyDate($itipMessage);
+        $instances = self::withoutOlderReplies($instances, $sent, $itipMessage->sender, $existingObject);
 
         // Now we need to loop through the original organizer event, to find
         // all the instances where we have a reply for.
@@ -633,6 +646,7 @@ class Broker
                             // Un-setting the RSVP status, because we now know
                             // that the attendee already replied.
                             unset($attendee['RSVP']);
+                            self::recordReply($attendee, $sent, $instances[$recurIdTimestamp]['sequence'], $recurIdTimestamp);
                             break;
                         }
                     }
@@ -646,6 +660,7 @@ class Broker
                     if ($itipMessage->senderName) {
                         $attendee['CN'] = $itipMessage->senderName;
                     }
+                    self::recordReply($attendee, $sent, $instances[$recurIdTimestamp]['sequence'], $recurIdTimestamp);
                 }
                 unset($instances[$recurIdTimestamp]);
             }
@@ -670,12 +685,15 @@ class Broker
                 $newObject->EXDATE,
                 $newObject->RDATE
             );
+            // The attendees replied to the master, not to this instance.
+            self::removeLastReplies($newObject);
             $attendeeFound = false;
             if (isset($newObject->ATTENDEE)) {
                 foreach ($newObject->ATTENDEE as $attendee) {
                     if (self::isSameAddress($attendee, $itipMessage->sender)) {
                         $attendeeFound = true;
                         $attendee['PARTSTAT'] = $instance['partstat'];
+                        self::recordReply($attendee, $sent, $instance['sequence'], $recurIdTimestamp);
                         break;
                     }
                 }
@@ -692,6 +710,7 @@ class Broker
                 if ($itipMessage->senderName) {
                     $attendee['CN'] = $itipMessage->senderName;
                 }
+                self::recordReply($attendee, $sent, $instance['sequence'], $recurIdTimestamp);
             }
             $existingObject->add($newObject);
         }
@@ -963,9 +982,13 @@ class Broker
                     } else {
                         if ($sharesEvents && !isset($eventSources[$instanceId])) {
                             $eventSources[$instanceId] = clone $eventInfo['instances'][$instanceId];
+                            self::removeLastReplies($eventSources[$instanceId]);
                             $eventSources[$instanceId]->shareChildren();
                         }
                         $currentEvent = clone ($eventSources[$instanceId] ?? $eventInfo['instances'][$instanceId]);
+                        if (!isset($eventSources[$instanceId])) {
+                            self::removeLastReplies($currentEvent);
+                        }
                         self::setEmailAlarmAttendee($currentEvent, $attendee['href']);
                     }
 
@@ -1026,6 +1049,7 @@ class Broker
         foreach ($event->ATTENDEE as $attendee) {
             unset($attendee['SCHEDULE-FORCE-SEND']);
             unset($attendee['SCHEDULE-STATUS']);
+            unset($attendee[self::LAST_REPLY]);
 
             $attendee['PARTSTAT'] ??= 'NEEDS-ACTION';
         }
@@ -1765,8 +1789,15 @@ class Broker
     private static function dtStamp(Component $vevent): ?string
     {
         $dtStamp = $vevent->DTSTAMP;
-        $value = $dtStamp instanceof Property ? (string) $dtStamp->getValue() : '';
 
+        return $dtStamp instanceof Property ? self::utcDateTime((string) $dtStamp->getValue()) : null;
+    }
+
+    /**
+     * The value if it is a UTC date-time, or null.
+     */
+    private static function utcDateTime(string $value): ?string
+    {
         return preg_match('/^\d{8}T\d{6}Z$/D', $value) && DateTimeParser::isDateTime($value) ? $value : null;
     }
 
@@ -1824,6 +1855,134 @@ class Broker
         $sequence = $vevent->SEQUENCE;
 
         return $sequence instanceof Property ? (int) $sequence->getValue() : null;
+    }
+
+    /**
+     * The replied instances without those a later message was already applied
+     * to (RFC 5546 section 2.1.5): sent again, an earlier REPLY of an attendee
+     * would bring back their former answer.
+     *
+     * A REPLY is older than the last one applied to the same ATTENDEE, unless
+     * it answers a later SEQUENCE of the event: the clocks of the clients of an
+     * attendee may differ. It is older than the event when it answers a lower
+     * SEQUENCE of it, or was applied already before the event changed. A lower
+     * SEQUENCE alone does not tell, as clients may raise the one of the
+     * organizer's copy. Nor is a REPLY without a DTSTAMP refused.
+     *
+     * @param array<int|string, array{partstat: string, recurIdDateTime: ?\DateTimeImmutable, sequence: ?int}> $instances keyed by RECURRENCE-ID timestamp, 'master' for the master
+     *
+     * @return array<int|string, array{partstat: string, recurIdDateTime: ?\DateTimeImmutable, sequence: ?int}>
+     *
+     * @throws ITipException when none is left
+     */
+    private static function withoutOlderReplies(array $instances, ?string $sent, string $sender, VCalendar $existingObject): array
+    {
+        if (null === $sent || [] === $instances) {
+            return $instances;
+        }
+        $stored = self::eventsByInstance(self::events($existingObject));
+        $kept = [];
+        foreach ($instances as $recurIdTimestamp => $instance) {
+            // An instance not overridden yet has the SEQUENCE of the master,
+            // but the REPLY to the master is not one to this instance.
+            $vevent = $stored[$recurIdTimestamp] ?? $stored['master'] ?? null;
+            if (!$vevent) {
+                $kept[$recurIdTimestamp] = $instance;
+                continue;
+            }
+            $sequence = $instance['sequence'];
+            $storedSequence = self::sequence($vevent) ?? 0;
+            [$lastSent, $lastSequence] = isset($stored[$recurIdTimestamp])
+                ? self::lastReply($vevent, $sender, $recurIdTimestamp)
+                : [null, null];
+            // The revision answered tells first, then the date. A SEQUENCE
+            // above the one of the event is the one of the attendee's copy,
+            // which their client raised.
+            $order = 0;
+            if (null !== $sequence && null !== $lastSequence && max($sequence, $lastSequence) <= $storedSequence) {
+                $order = $sequence <=> $lastSequence;
+            }
+            $isOlder = null !== $lastSent && (-1 === $order || (0 === $order && $sent < $lastSent));
+            if (!$isOlder && ($sent === $lastSent || (null !== $sequence && $sequence < $storedSequence))) {
+                $isOlder = $sent < (self::storedDtStamp($vevent) ?? '')
+                    || ($sent === $lastSent && null !== $sequence && $sequence < $storedSequence);
+            }
+            if (!$isOlder) {
+                $kept[$recurIdTimestamp] = $instance;
+            }
+        }
+        if ([] === $kept) {
+            throw new ITipException('The REPLY is older than the stored event.');
+        }
+
+        return $kept;
+    }
+
+    /**
+     * The DTSTAMP of a REPLY, or null without a valid one. It is at most the
+     * current time: the clock of one client of an attendee, when ahead, would
+     * refuse their next answers from another one.
+     */
+    private static function replyDate(Message $itipMessage): ?string
+    {
+        $sent = self::lastDtStamp(self::events($itipMessage->message));
+
+        return null === $sent ? null : min($sent, gmdate('Ymd\\THis\\Z'));
+    }
+
+    /**
+     * The DTSTAMP and the SEQUENCE of the last REPLY to this instance applied
+     * to the ATTENDEE of this address, null when not known.
+     *
+     * An override the client of the organizer copied from the master holds the
+     * REPLY to the series, which is not one to this instance.
+     *
+     * @return array{0: ?string, 1: ?int}
+     */
+    private static function lastReply(Component $vevent, string $address, int|string $instance): array
+    {
+        foreach ($vevent->select('ATTENDEE') as $attendee) {
+            if ($attendee instanceof Property && self::isSameAddress($attendee, $address)) {
+                // The first one, which processMessageReply() updates.
+                $parts = explode('/', (string) $attendee[self::LAST_REPLY]);
+                $date = self::utcDateTime($parts[0]);
+                if (3 !== count($parts) || (string) $instance !== $parts[2] || null === $date || self::isInTheFuture($date)) {
+                    break;
+                }
+
+                return [$date, '' === $parts[1] ? null : (int) $parts[1]];
+            }
+        }
+
+        return [null, null];
+    }
+
+    /**
+     * Keeps on an ATTENDEE what tells the REPLY applied to it, for
+     * withoutOlderReplies() to refuse those sent before it.
+     */
+    private static function recordReply(Property $attendee, ?string $sent, ?int $sequence, int|string $instance): void
+    {
+        if (null === $sent) {
+            if (!isset($attendee[self::LAST_REPLY])) {
+                return;
+            }
+            // The REPLY before this one must not come back.
+            $sent = gmdate('Ymd\\THis\\Z');
+        }
+        $attendee[self::LAST_REPLY] = $sent.'/'.$sequence.'/'.$instance;
+    }
+
+    /**
+     * Removes what recordReply() keeps.
+     */
+    private static function removeLastReplies(Component $vevent): void
+    {
+        foreach ($vevent->select('ATTENDEE') as $attendee) {
+            if ($attendee instanceof Property) {
+                unset($attendee[self::LAST_REPLY]);
+            }
+        }
     }
 
     /**
