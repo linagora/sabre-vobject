@@ -231,6 +231,26 @@ class Recur extends Property
      */
     public function validate(int $options = 0): array
     {
+        [$kept, $warnings] = $this->validateRule($options);
+        if (!$kept) {
+            $this->parent->remove($this);
+        }
+
+        return $warnings;
+    }
+
+    /**
+     * What validate() does, without changing the tree: under REPAIR, a rule
+     * without FREQ is to be removed from its component, by the caller. A
+     * component removes all of them in one step, as removing them one by one
+     * costs O(n²).
+     *
+     * @internal
+     *
+     * @return array{0: bool, 1: array<int, array{level: int, message: string, node: Node}>} whether the rule is kept, and the messages
+     */
+    public function validateRule(int $options): array
+    {
         $repair = ($options & self::REPAIR);
 
         $warnings = parent::validate($options);
@@ -336,9 +356,7 @@ class Recur extends Property
             ];
             if ($repair) {
                 // The other problems of the rule are gone with it.
-                $this->parent->remove($this);
-
-                return [$warning];
+                return [false, [$warning]];
             }
             $warnings[] = $warning;
         }
@@ -351,7 +369,7 @@ class Recur extends Property
             $warnings = array_merge($warnings, $this->validateAsIterated($values));
         }
 
-        return $warnings;
+        return [true, $warnings];
     }
 
     /**

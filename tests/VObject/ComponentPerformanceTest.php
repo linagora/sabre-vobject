@@ -113,4 +113,17 @@ class ComponentPerformanceTest extends TestCase
         self::assertCount(100000, $calendar->VEVENT->select('X-A'));
         self::assertSame([], $calendar->VEVENT->select('X_A'));
     }
+
+    public function testManyRulesWithoutFreqRemovedInLinearTime(): void
+    {
+        // The valid rule comes first: the removed ones are not the first left.
+        $calendar = Reader::read(self::vevent(str_repeat("RRULE:X=1\r\n", 100000), "RRULE:FREQ=DAILY\r\n"));
+
+        $start = microtime(true);
+        $messages = $calendar->validate(Component::REPAIR);
+        self::assertLessThan(3.0, microtime(true) - $start);
+
+        self::assertSame(['FREQ=DAILY'], array_map(strval(...), array_values($calendar->VEVENT->select('RRULE'))));
+        self::assertCount(100000, array_filter($messages, fn ($m) => 'FREQ is required in RRULE' === $m['message']));
+    }
 }

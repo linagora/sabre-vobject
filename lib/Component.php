@@ -759,8 +759,9 @@ class Component extends Node
         // The lists are merged once: merging them one at a time is
         // quadratic when each child has a message.
         $messageLists = [];
-        // The properties whose name is repaired, removed in one step.
-        $replaced = [];
+        // The properties whose name is repaired and the recurrence rules that
+        // cannot be, removed in one step.
+        $removed = [];
 
         foreach ($this->children() as $child) {
             if ($child instanceof Property) {
@@ -772,17 +773,25 @@ class Component extends Node
                 }
                 if ($replacement !== $child) {
                     $this->add($replacement);
-                    $replaced[] = $child;
+                    $removed[] = $child;
                     $child = $replacement;
                 }
             }
+            // Not a class of the application, which may override validate().
+            if (Property\ICalendar\Recur::class === $child::class) {
+                [$kept, $messageLists[]] = $child->validateRule($options);
+                if (!$kept) {
+                    $removed[] = $child;
+                }
+                continue;
+            }
             $messageLists[] = $child->validate($options);
         }
-        $this->removeChildren($replaced);
+        $this->removeChildren($removed);
         $messages = array_merge([], ...$messageLists);
 
-        // Counting once the children are validated, as a child may remove
-        // itself while repairing (e.g. an RRULE without FREQ).
+        // Counting once the children are validated, as repairing them may
+        // remove some (e.g. an RRULE without FREQ).
         foreach ($this->children() as $child) {
             $name = strtoupper((string) $child->name);
             $propertyCounters[$name] = ($propertyCounters[$name] ?? 0) + 1;
