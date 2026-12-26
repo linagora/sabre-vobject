@@ -499,4 +499,49 @@ END:VCALENDAR
         self::assertSame(['FREQ is required in RRULE'], array_column($messages, 'message'));
         self::assertSame([1], array_column($messages, 'level'));
     }
+
+    public function testRepairOfARuleWithoutFreqRemovesIt(): void
+    {
+        $calendar = new VCalendar();
+        $event = $calendar->add('VEVENT', ['RRULE' => 'FREQ=DAILY']);
+        $rule = $event->add('RRULE', 'COUNT=2');
+
+        self::assertSame([3], array_column($rule->validate(), 'level'));
+        self::assertCount(2, $event->select('RRULE'));
+
+        self::assertSame([1], array_column($rule->validate(Node::REPAIR), 'level'));
+        self::assertSame(['FREQ=DAILY'], array_map(strval(...), $event->select('RRULE')));
+    }
+
+    /**
+     * The name is repaired first, and the property created for it removed.
+     */
+    public function testRepairOfARuleWithoutFreqAndAnInvalidName(): void
+    {
+        $calendar = new VCalendar();
+        $event = $calendar->add('VEVENT', ['RRULE' => 'FREQ=DAILY']);
+        $event->add('RRULE@', 'COUNT=2');
+        $messages = $calendar->validate(Node::REPAIR);
+
+        self::assertContains('FREQ is required in RRULE', array_column($messages, 'message'));
+        self::assertSame(['FREQ=DAILY'], array_map(strval(...), array_values($event->select('RRULE'))));
+        self::assertSame([], $event->select('RRULE@'));
+    }
+
+    public function testValidateOfASubclassIsCalled(): void
+    {
+        $calendar = new VCalendar();
+        $event = $calendar->add('VEVENT', ['RRULE' => 'FREQ=DAILY']);
+        $event->add(new class($calendar, 'RRULE', 'COUNT=2') extends Recur {
+            public function validate(int $options = 0): array
+            {
+                return [['level' => 2, 'message' => 'custom', 'node' => $this], ...parent::validate($options)];
+            }
+        });
+        $messages = array_column($calendar->validate(Node::REPAIR), 'message');
+
+        self::assertContains('custom', $messages);
+        self::assertContains('FREQ is required in RRULE', $messages);
+        self::assertSame(['FREQ=DAILY'], array_map(strval(...), array_values($event->select('RRULE'))));
+    }
 }
