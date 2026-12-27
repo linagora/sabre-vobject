@@ -2732,4 +2732,66 @@ XML,
         self::assertInstanceOf(VObject\Component\VCalendar::class, $vcal);
         self::assertJson(json_encode($vcal->jsonSerialize(), JSON_THROW_ON_ERROR));
     }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function namesThatAreNotValid(): array
+    {
+        $xcal = static fn (string $vcalendar): string => '<?xml version="1.0" encoding="UTF-8"?>'
+            .'<icalendar xmlns="'.XML::XCAL_NAMESPACE.'"><vcalendar>'.$vcalendar.'</vcalendar></icalendar>';
+        $xcard = static fn (string $vcard): string => '<?xml version="1.0" encoding="UTF-8"?>'
+            .'<vcards xmlns="'.XML::XCARD_NAMESPACE.'"><vcard>'.$vcard.'</vcard></vcards>';
+        $note = '<note><text>x</text></note>';
+
+        return [
+            'a group with other lines' => [
+                $xcard('<group name="NOTE:X&#13;&#10;END:VCARD&#13;&#10;BEGIN:VCARD&#13;&#10;FN:EVIL&#13;&#10;X">'.$note.'</group>'),
+                'Invalid group name',
+            ],
+            'a group with a line feed at its end' => [$xcard('<group name="A&#10;">'.$note.'</group>'), 'Invalid group name'],
+            'a group with a colon' => [$xcard('<group name="A:B">'.$note.'</group>'), 'Invalid group name'],
+            'an empty group' => [$xcard('<group name="">'.$note.'</group>'), 'Invalid group name'],
+            'BEGIN in a vCard' => [$xcard('<begin><text>VCARD</text></begin>'), 'Invalid property name: begin'],
+            'BEGIN in a group' => [$xcard('<group name="A"><begin><text>VCARD</text></begin></group>'), 'Invalid property name: begin'],
+            'BEGIN in a calendar' => [$xcal('<properties><begin><text>VTODO</text></begin></properties>'), 'Invalid property name: begin'],
+            'END in a calendar' => [$xcal('<properties><End><text>VTODO</text></End></properties>'), 'Invalid property name: End'],
+            'a property name with a dot' => [$xcal('<properties><a.begin><text>VTODO</text></a.begin></properties>'), 'Invalid property name: a.begin'],
+            'a property name that ends with a dot' => [$xcal('<properties><a.><text>VTODO</text></a.></properties>'), 'Invalid property name: a.'],
+        ];
+    }
+
+    /**
+     * They are written as-is by serialize().
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('namesThatAreNotValid')]
+    public function testANameThatIsNotValidIsRejected(string $xml, string $message): void
+    {
+        $this->expectException(VObject\ParseException::class);
+        $this->expectExceptionMessage($message);
+        VObject\Reader::readXML($xml);
+    }
+
+    public function testAGroupIsKept(): void
+    {
+        $vcard = VObject\Reader::readXML(
+            '<?xml version="1.0" encoding="UTF-8"?><vcards xmlns="'.XML::XCARD_NAMESPACE.'"><vcard>'
+            .'<group name="item-1"><note><text>x</text></note></group></vcard></vcards>'
+        );
+
+        self::assertSame("BEGIN:VCARD\r\nVERSION:4.0\r\nITEM-1.NOTE:x\r\nEND:VCARD\r\n", $vcard->serialize());
+    }
+
+    public function testTheNamesOfTheTextFormatAreReadBack(): void
+    {
+        $text = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:X-A_B.C\r\nX_Y:1\r\nEND:X-A_B.C\r\nEND:VCALENDAR\r\n";
+        $calendar = VObject\Reader::read($text, VObject\Reader::OPTION_FORGIVING);
+        self::assertSame($text, $calendar->serialize());
+
+        self::assertSame($text, VObject\Reader::readXML(VObject\Writer::writeXml($calendar))->serialize());
+
+        // A calendar has no groups in xCal.
+        $text = "BEGIN:VCARD\r\nVERSION:4.0\r\nA.B.NOTE:x\r\nEND:VCARD\r\n";
+        self::assertSame($text, VObject\Reader::readXML(VObject\Writer::writeXml(VObject\Reader::read($text)))->serialize());
+    }
 }
