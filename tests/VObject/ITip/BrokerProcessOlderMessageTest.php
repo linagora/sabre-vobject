@@ -303,4 +303,64 @@ class BrokerProcessOlderMessageTest extends TestCase
 
         self::assertSame($sent, (string) $stored->VEVENT->DTSTAMP);
     }
+
+    /**
+     * An event without SEQUENCE has the default one, 0, and not the one of
+     * another event of the message, which Message::$sequence holds.
+     *
+     * @param string[] $received
+     */
+    #[DataProvider('messagesWithOneSequence')]
+    public function testAnEventWithoutSequenceDoesNotTakeTheSequenceOfAnother(string $method, string $stored, array $received): void
+    {
+        $storedCalendar = self::calendar($stored);
+        $before = $storedCalendar->serialize();
+        $message = self::message($method, implode('', $received));
+        self::assertSame(3, $message->sequence);
+
+        try {
+            (new Broker())->processMessage($message, $storedCalendar);
+            self::fail('The older '.$method.' was applied.');
+        } catch (ITipException $e) {
+            self::assertSame('The '.$method.' is older than the stored event.', $e->getMessage());
+        }
+
+        self::assertSame($before, $storedCalendar->serialize());
+    }
+
+    public static function messagesWithOneSequence(): \Generator
+    {
+        $t1 = '20260101T000001Z';
+        $t2 = '20260101T000002Z';
+        foreach (['REQUEST', 'CANCEL'] as $method) {
+            yield "$method, the master has none" => [
+                $method,
+                self::event(self::MASTER, 2, $t2, 'new'),
+                [self::event(self::OVERRIDE, 3, $t1, 'override'), self::event(self::MASTER, null, $t1, 'old')],
+            ];
+            yield "$method, the override has none" => [
+                $method,
+                self::event(self::MASTER, 2, $t1, 'master').self::event(self::OVERRIDE, 0, $t2, 'new'),
+                [self::event(self::MASTER, 3, $t1, 'master'), self::event(self::OVERRIDE, null, $t1, 'old')],
+            ];
+        }
+    }
+
+    /**
+     * The SEQUENCE of the message is the one of the transport, or of another
+     * event.
+     */
+    public function testACancelWithoutSequenceIsAppliedAgainWhenItIsReceivedTwice(): void
+    {
+        foreach ([self::MASTER, self::OVERRIDE] as $cancelled) {
+            $stored = self::calendar(self::event(self::MASTER, null, '20260101T000000Z', 'Stored').self::event(self::OVERRIDE, null, '20260101T000000Z', 'Stored'));
+            $message = self::message('CANCEL', self::event($cancelled, null, '20260102T000000Z', 'Cancelled'));
+            $message->sequence = 5;
+
+            $once = (new Broker())->processMessage($message, $stored)->serialize();
+            self::assertStringContainsString('SEQUENCE:0', $once);
+            self::assertStringNotContainsString('SEQUENCE:5', $once);
+            self::assertSame($once, (new Broker())->processMessage($message, Reader::read($once))->serialize());
+        }
+    }
 }

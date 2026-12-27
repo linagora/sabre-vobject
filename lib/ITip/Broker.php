@@ -482,7 +482,7 @@ class Broker
                 // cancelled instead.
                 if ($cancelWholeEvent || (!$masterObject && isset($instancesToCancel[$recurIdTimestamp]))) {
                     $vevent->STATUS = 'CANCELLED';
-                    self::recordCancel($vevent, $itipMessage->sequence, $sent);
+                    self::recordCancel($vevent, $itipMessage, $sent);
                 } elseif (isset($instancesToCancel[$recurIdTimestamp])) {
                     $cancelledOverrides[] = $vevent;
                 }
@@ -530,7 +530,7 @@ class Broker
                     $exDates[] = $instance;
                 }
 
-                self::recordCancel($masterObject, $itipMessage->sequence, $sent);
+                self::recordCancel($masterObject, $itipMessage, $sent);
                 $masterObject->remove('EXDATE');
 
                 $masterObject->add('EXDATE', array_values($exDates), $masterObject->DTSTART->hasTime() ? [] : ['VALUE' => 'DATE']);
@@ -1715,7 +1715,10 @@ class Broker
             $order = null === $sent || null === $stamps[$index] ? null : $sent <=> $stamps[$index];
             $storedSequence = self::sequence($vevent) ?? 0;
             foreach ($changes as $change) {
-                $sequence = self::sequence($change) ?? (int) $itipMessage->sequence;
+                // Without one, the default: Message::$sequence may be the
+                // one of another event of the message, or of the transport,
+                // and is not the one stored.
+                $sequence = self::sequence($change) ?? 0;
                 if ($sequence > $storedSequence) {
                     continue;
                 }
@@ -1730,11 +1733,20 @@ class Broker
      * Gives an event the SEQUENCE and the DTSTAMP of the CANCEL of the event,
      * or of one of its instances, for assertNotOlderThanExistingObject() to
      * refuse the messages sent before it. It does not lower the stored ones.
+     *
+     * The SEQUENCE is the one that check reads, not Message::$sequence: the
+     * same CANCEL sent again would otherwise be older than itself.
      */
-    private static function recordCancel(Component $vevent, ?int $sequence, ?string $sent): void
+    private static function recordCancel(Component $vevent, Message $itipMessage, ?string $sent): void
     {
-        // A CANCEL without SEQUENCE has the default sequence 0.
-        $vevent->SEQUENCE = max($sequence ?? 0, self::sequence($vevent) ?? 0);
+        $received = self::events($itipMessage->message);
+        $sameEvent = self::eventsByInstance($received)[self::instanceKey($vevent)] ?? null;
+        // Without one, the default sequence 0.
+        $sequences = array_map(
+            static fn (Component $change) => self::sequence($change) ?? 0,
+            null === $sameEvent ? $received : [$sameEvent]
+        );
+        $vevent->SEQUENCE = max(0, self::sequence($vevent) ?? 0, ...$sequences);
         if (null !== $sent && $sent > self::storedDtStamp($vevent)) {
             self::setDtStamp($vevent, $sent);
         }
