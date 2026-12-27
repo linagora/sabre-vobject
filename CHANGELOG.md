@@ -1021,6 +1021,7 @@ This release supports PHP 8.2 and up.
 
 ### Upgrade instructions
 * `ITip\Broker::processMessage()` now throws `ITipException` for a REQUEST or CANCEL not sent by the organizer of the stored event, and for a REPLY from someone who is not an attendee. Callers (for instance sabre/dav schedulers) must handle it.
+* `ITip\Broker::processMessage()` also throws `ITipException` for a REQUEST, CANCEL or REPLY older than the one already applied (RFC 5546 2.1.5). The date, SEQUENCE and instance of the last REPLY applied are kept on the stored ATTENDEE in an `X-LAST-REPLY` parameter, which is not sent to the attendees.
 * Malformed input is now reported with the documented exceptions (`InvalidDataException`, `ParseException`) instead of PHP errors. A CalDAV or CardDAV server should answer a 4xx for them, not a 500.
 * Stricter validation: `validate()` now reports invalid RRULEs, DURATION and TRIGGER values, `VALUE` types that do not fit a property, nonexistent dates (`20260231`), hour 24, control characters, an empty UID and similar values. Objects already stored with such values may be refused when they are read again.
 * Components nested more than 16 levels below the root are now refused by the iCalendar, vCard, jCal and xCal parsers (#258). Objects already stored with deeper nesting may be refused when they are read again.
@@ -1059,6 +1060,7 @@ This release supports PHP 8.2 and up.
 * iTIP: a DATE EXDATE on a DATE-TIME series no longer sends a DECLINED REPLY for an instance that does not exist
 * iTIP: a DATE-TIME EXDATE on an all-day series declines the matching DATE instance, and no instance that does not exist
 * iTIP: an organizer deleting an event whose SEQUENCE is at the integer maximum no longer fails with a `TypeError` (a 500 and no CANCEL sent)
+* iTIP: a REPLY that lists the other attendees of the event is accepted; only the ATTENDEE that is its sender is read, wherever it is in the list
 * Recurrence: no extra monthly occurrence at an UNTIL on a skipped day; instances at a repeated local time use their first occurrence (RFC 5545 3.3.5)
 * Recurrence: instance ends keep their exact duration across DST changes; an end before the start is taken as the start; overrides use their own DURATION and drop their recurrence properties
 * Recurrence: RDATE instances are yielded in chronological order, resolved in their own time zone, accept PERIOD values, and are all-day for an all-day event (#144)
@@ -1079,6 +1081,7 @@ This release supports PHP 8.2 and up.
 * A property named like a component (`VFREEBUSY:x`, `VEVENT:x`) is no longer taken for one: free-busy keeps the busy time of the real components, and the Broker is not confused by it
 * Free-busy: overrides, RDATE-only events and recurring AVAILABLE are counted; STATUS and TRANSP are read per instance (#125); malformed VFREEBUSY, empty or inverted intervals and AVAILABLE without DTSTART, DTEND or DURATION are ignored (#77)
 * Free-busy: a VAVAILABILITY or AVAILABLE line of the wrong kind no longer makes every free-busy query of its owner fail
+* Free-busy: an event that cannot be read (DTSTART or DTEND of type PERIOD or TEXT, missing DTSTART, a value that does not parse) is ignored instead of making the free-busy request of the whole calendar fail with a 500
 * VALARM: `isInTimeRange()` is bounded by the range, not by REPEAT; an alarm with no anchor throws `InvalidDataException`; `validate()` refuses a relative TRIGGER with nothing to relate to
 * VALARM: a TRIGGER related to an end that is before the start is taken at the start, so reminders of such events are found in the same calendar-query windows as their instances
 * VALARM: a `RELATED=END` trigger of an all-day event without end is anchored a day after its start, so calendar-query time ranges no longer match it a day early
@@ -1108,8 +1111,12 @@ This release supports PHP 8.2 and up.
 
 ### Security
 * A REQUEST or CANCEL is refused unless its sender organizes the stored event; it is also refused onto a stored object that is not only events
+* A REQUEST or CANCEL no longer replaces a later one: an earlier message delivered late or sent again is refused, so it can no longer bring back a former date or place, or a meeting cancelled since (RFC 5546 2.1.5). A message dated more than a day in the future counts as sent when it is received, so a forged invitation can no longer block the later updates and cancellations of an organizer
 * A REPLY from someone who is not an attendee no longer adds them to the event
+* A REPLY only answers for its sender: only the ATTENDEE that is the sender is read, and a REPLY without it is refused, so an attendee can no longer answer for another one
+* A REPLY no longer replaces a later one: an earlier REPLY delivered late or sent again is refused and no longer restores a former PARTSTAT
 * A REPLY is checked against the event it actually updates: with duplicated events of the same date, duplicated overrides or several masters, the attendee of another copy can no longer be added to the updated event as a party crasher when `acceptPartyCrashers` is false
+* A REPLY to a new instance of a series with several masters copies the master it was checked against, so the attendee of another master is no longer added to it as a party crasher
 * A REPLY carrying thousands of RECURRENCE-IDs no longer holds a worker for minutes: the series is expanded once for all of them
 * jCal/jCard names and values can no longer inject properties or break the stored object with CR/LF or other separators
 * Parsing and serializing no longer exhaust memory or CPU on crafted input: parameter tokens are read one at a time, parameter value lists serialize in linear time, and RRULE scans stop after a 400-year cycle
@@ -1118,5 +1125,6 @@ This release supports PHP 8.2 and up.
 * A DAILY or WEEKLY RRULE with BYHOUR that rarely matches (such as `FREQ=DAILY;BYMONTH=2;BYDAY=MO;BYHOUR=0`) no longer takes tens of seconds to expand
 * Free-busy queries no longer take minutes on many periods: they are merged in one sorted sweep (#240)
 * Objects with very many distinct property names, duplicated properties or components, or lines producing validation messages no longer take quadratic time in `children()`, `validate()` and `serialize()` (GHSA-8v65-xfmf-c3gh, GHSA-jp8w-jw4j-9c9c, GHSA-pprh-h9rw-g24w)
+* Repairing an object with very many RRULEs without FREQ no longer takes quadratic time: they are removed in one step
 * An RRULE with many repeated BYDAY, BYMONTHDAY, BYYEARDAY, BYWEEKNO, BYHOUR, BYMONTH or BYSETPOS values no longer takes minutes to expand (GHSA-m9jg-px86-5x7m)
 * iTIP processing of events with many overrides and EXDATE lines is no longer quadratic
