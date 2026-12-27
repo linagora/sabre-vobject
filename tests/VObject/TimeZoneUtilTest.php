@@ -1064,4 +1064,96 @@ ICS;
         // The RDATE is not a date: the observance alone gives +05:30.
         self::assertSame('2026-11-03T09:00:00+05:30', $dt->format('c'));
     }
+
+    /**
+     * A guesser may read all the observances of a VTIMEZONE: not for each
+     * DATE-TIME of the document.
+     */
+    #[DataProvider('guessedZones')]
+    public function testACustomTzidIsGuessedOncePerDocument(?string $guess, string $expected): void
+    {
+        $guesser = new class($guess) implements TimezoneGuesser\TimezoneGuesser {
+            public int $calls = 0;
+
+            public function __construct(private readonly ?string $guess)
+            {
+            }
+
+            public function guess(Component\VTimeZone $vtimezone, ?bool $failIfUncertain = false): ?\DateTimeZone
+            {
+                ++$this->calls;
+
+                return null === $this->guess ? null : new \DateTimeZone($this->guess);
+            }
+        };
+        TimeZoneUtil::addTimezoneGuesser('observances', $guesser);
+        try {
+            $vcal = self::customVTimeZone('');
+            for ($i = 0; $i < 10; ++$i) {
+                self::assertSame($expected, TimeZoneUtil::getTimeZone('Custom', $vcal)->getName());
+            }
+            self::assertSame(1, $guesser->calls);
+
+            self::assertSame($expected, TimeZoneUtil::getTimeZone('Custom', self::customVTimeZone(''))->getName());
+            self::assertSame(2, $guesser->calls);
+        } finally {
+            TimeZoneUtil::clean();
+        }
+    }
+
+    public function testManyCustomTzidsUsedInTurnAreResolvedOnce(): void
+    {
+        $observance = "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0530\r\nTZOFFSETTO:+0530\r\nEND:STANDARD\r\n";
+        $vcal = Reader::read("BEGIN:VCALENDAR\r\n".implode('', array_map(
+            static fn (int $i) => "BEGIN:VTIMEZONE\r\nTZID:Custom$i\r\n".$observance."END:VTIMEZONE\r\n",
+            range(1, 150)
+        ))."END:VCALENDAR\r\n");
+        self::assertInstanceOf(Component\VCalendar::class, $vcal);
+
+        $zones = [];
+        for ($turn = 0; $turn < 2; ++$turn) {
+            for ($i = 1; $i <= 150; ++$i) {
+                $zones[$i][] = TimeZoneUtil::getTimeZone("Custom$i", $vcal);
+            }
+        }
+        foreach ($zones as [$first, $second]) {
+            self::assertSame($first, $second);
+        }
+    }
+
+    /**
+     * @return array<string, array{?string, string}>
+     */
+    public static function guessedZones(): array
+    {
+        return [
+            'a zone' => ['Asia/Kolkata', 'Asia/Kolkata'],
+            'none' => [null, date_default_timezone_get()],
+        ];
+    }
+
+    /**
+     * @return array<string, array{callable(Component\VTimeZone): mixed, string}>
+     */
+    public static function changesOfAVTimeZone(): array
+    {
+        return [
+            'the TZOFFSETTO' => [static fn (Component\VTimeZone $vtimezone) => $vtimezone->STANDARD->TZOFFSETTO = '+0500', '+05:00'],
+            'the DTSTART' => [static function (Component\VTimeZone $vtimezone): void { unset($vtimezone->STANDARD->DTSTART); }, date_default_timezone_get()],
+            'the X-LIC-LOCATION' => [static fn (Component\VTimeZone $vtimezone) => $vtimezone->{'X-LIC-LOCATION'} = 'Asia/Kolkata', 'Asia/Kolkata'],
+            'the X-MICROSOFT-CDO-TZID' => [static fn (Component\VTimeZone $vtimezone) => $vtimezone->{'X-MICROSOFT-CDO-TZID'} = '23', 'Asia/Calcutta'],
+            'the TZID' => [static fn (Component\VTimeZone $vtimezone) => $vtimezone->TZID = 'Other', date_default_timezone_get()],
+        ];
+    }
+
+    #[DataProvider('changesOfAVTimeZone')]
+    public function testACustomTzidIsResolvedAgainOnceItsVTimeZoneChanged(callable $change, string $expected): void
+    {
+        $vcal = self::customVTimeZone("BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0530\r\nTZOFFSETTO:+0530\r\nEND:STANDARD\r\n");
+        self::assertSame('+05:30', TimeZoneUtil::getTimeZone('Custom', $vcal)->getName());
+
+        $change($vcal->VTIMEZONE);
+
+        self::assertSame($expected, TimeZoneUtil::getTimeZone('Custom', $vcal)->getName());
+    }
 }

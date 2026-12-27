@@ -897,10 +897,9 @@ class Component extends Node
      * parameter on a clone.
      */
     /**
-     * @internal for TimeZoneUtil: changes when a VTIMEZONE child, the TZID or
-     * an observance (STANDARD, DAYLIGHT) of one, or the TZOFFSETTO of such an
-     * observance, is added or removed. A value changed in place (setValue())
-     * does not change it.
+     * @internal for TimeZoneUtil: changes when a VTIMEZONE child, or a child
+     * of one or of an observance (STANDARD, DAYLIGHT) of one, is added or
+     * removed. A value changed in place (setValue()) does not change it.
      */
     public function getVTimeZoneRevision(): int
     {
@@ -909,16 +908,16 @@ class Component extends Node
 
     private function vtimezoneChanged(string $childName): void
     {
-        $childName = strtoupper($childName);
-        if ('VTIMEZONE' === $childName) {
+        if ('VTIMEZONE' === strtoupper($childName)) {
             ++$this->vtimezoneRevision;
-        } elseif ($this instanceof Component\VTimeZone && $this->parent instanceof self) {
-            // The TZID and the observances tell which zone it is.
-            if (in_array($childName, ['TZID', 'STANDARD', 'DAYLIGHT'], true)) {
+        } elseif ($this instanceof Component\VTimeZone) {
+            // Its TZID, its observances and the names some clients add tell
+            // which zone it is.
+            if ($this->parent instanceof self) {
                 ++$this->parent->vtimezoneRevision;
             }
-        } elseif ('TZOFFSETTO' === $childName && in_array(strtoupper($this->name), ['STANDARD', 'DAYLIGHT'], true)
-            && $this->parent instanceof Component\VTimeZone && $this->parent->parent instanceof self) {
+        } elseif ($this->parent instanceof Component\VTimeZone && $this->parent->parent instanceof self) {
+            // An observance: its dates, rule and offsets.
             ++$this->parent->parent->vtimezoneRevision;
         }
     }
