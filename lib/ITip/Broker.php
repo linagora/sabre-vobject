@@ -1186,7 +1186,9 @@ class Broker
             $instanceObj = $eventInfo['instances'][$instance['id']] ?? $oldEventInfo['instances'][$instance['id']] ?? null;
             if ($instanceObj) {
                 if (isset($instanceObj->SEQUENCE)) {
-                    $event->add('SEQUENCE', $instanceObj->SEQUENCE);
+                    // The value: a property as the value of another one is
+                    // only right once serialized.
+                    $event->add('SEQUENCE', self::sequence($instanceObj));
 
                     $message->sequence = $eventInfo['sequence'];
                 }
