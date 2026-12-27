@@ -818,4 +818,37 @@ ICS;
         $this->expectExceptionMessage('An event of the REQUEST has several ORGANIZERs.');
         (new Broker())->processMessage($message);
     }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function storedDatesThatAreNotValid(): array
+    {
+        $event = "BEGIN:VEVENT\r\nUID:u1\r\nDTSTART:20260105T100000Z\r\nORGANIZER:mailto:o@example.com\r\n";
+        $override = $event."RECURRENCE-ID:20260106T100000Z\r\nEND:VEVENT\r\n";
+
+        return [
+            'the EXDATE of the master' => ['20260106T100000Z', $event."RRULE:FREQ=DAILY\r\nEXDATE;VALUE=TEXT:x\r\nEND:VEVENT\r\n".$override],
+            'the RECURRENCE-ID of the next override' => ['', $override.$event."RECURRENCE-ID;VALUE=TEXT:x\r\nEND:VEVENT\r\n"],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('storedDatesThatAreNotValid')]
+    public function testACancelRefusedForAStoredDateChangesNothing(string $recurrenceId, string $events): void
+    {
+        $stored = Reader::read("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n".$events."END:VCALENDAR\r\n");
+        $before = $stored->serialize();
+        $message = self::organizerMessage('CANCEL', 'mailto:o@example.com');
+        if ('' !== $recurrenceId) {
+            $message->message->VEVENT->add('RECURRENCE-ID', $recurrenceId);
+        }
+
+        try {
+            (new Broker())->processMessage($message, $stored);
+            self::fail('A stored date is not valid.');
+        } catch (\Sabre\VObject\InvalidDataException) {
+        }
+
+        self::assertSame($before, $stored->serialize());
+    }
 }
