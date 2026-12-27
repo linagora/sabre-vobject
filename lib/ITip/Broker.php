@@ -1651,6 +1651,9 @@ class Broker
     private function assertSenderOrganizesExistingObject(Message $itipMessage, VCalendar $existingObject): void
     {
         $sender = self::normalizedAddressString($itipMessage->sender);
+        if (self::isBlankAddress($sender)) {
+            throw new ITipException('The '.$itipMessage->method.' has no sender.');
+        }
         // The stored copy is found by UID alone: a task or journal sharing
         // the UID would be replaced by the event (or lose its other
         // components), with no organizer to check.
@@ -1667,8 +1670,7 @@ class Broker
         if ('REQUEST' === $itipMessage->method) {
             foreach ($itipMessage->authorizedFormerOrganizers as $formerOrganizer) {
                 $formerOrganizer = self::normalizedAddressString($formerOrganizer);
-                // A blank address normalizes to a bare scheme: it names nobody.
-                if (!str_ends_with($formerOrganizer, ':')) {
+                if (!self::isBlankAddress($formerOrganizer)) {
                     $acceptedOrganizers[] = $formerOrganizer;
                 }
             }
@@ -2096,11 +2098,23 @@ class Broker
     }
 
     /**
-     * Whether an ORGANIZER or ATTENDEE property holds this address.
+     * Whether an ORGANIZER or ATTENDEE property holds this address. A blank
+     * one is not even the same as another blank one.
      */
     private static function isSameAddress(Property $property, string $address): bool
     {
-        return self::normalizedAddressString((string) $property->getValue()) === self::normalizedAddressString($address);
+        $address = self::normalizedAddressString($address);
+
+        return !self::isBlankAddress($address) && self::normalizedAddressString((string) $property->getValue()) === $address;
+    }
+
+    /**
+     * Whether a normalized address is a bare scheme, as a blank one becomes:
+     * it names nobody.
+     */
+    private static function isBlankAddress(string $normalizedAddress): bool
+    {
+        return str_ends_with($normalizedAddress, ':');
     }
 
     /**
