@@ -851,4 +851,57 @@ ICS;
 
         self::assertSame($before, $stored->serialize());
     }
+
+    /**
+     * @return \Generator<string, array{string, string}>
+     */
+    public static function blankSenders(): \Generator
+    {
+        foreach (['REQUEST', 'CANCEL', 'REPLY'] as $method) {
+            foreach (['', ' ', 'mailto:', 'MAILTO: '] as $sender) {
+                yield "$method from \"$sender\"" => [$method, $sender];
+            }
+        }
+    }
+
+    /**
+     * A blank address names nobody: it is not the one of a blank ORGANIZER or
+     * ATTENDEE.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('blankSenders')]
+    public function testAMessageFromABlankSenderIsRefused(string $method, string $sender): void
+    {
+        $blank = static fn (string $text): string => str_replace(['mailto:o@example.com', 'mailto:a@example.com'], 'mailto:', $text);
+        $stored = Reader::read($blank(self::STORED_BY_ORGANIZER));
+        $before = $stored->serialize();
+        $message = self::organizerMessage($method, $sender);
+        $message->message = Reader::read($blank($message->message->serialize()));
+
+        foreach ([false, true] as $acceptPartyCrashers) {
+            $broker = new Broker();
+            $broker->acceptPartyCrashers = $acceptPartyCrashers;
+            try {
+                $broker->processMessage($message, $stored);
+                self::fail('The '.$method.' from a blank sender was accepted.');
+            } catch (ITipException) {
+            }
+            self::assertSame($before, $stored->serialize());
+        }
+    }
+
+    public function testRequestFromABlankSenderIsRefusedEvenWithAnAuthorization(): void
+    {
+        $stored = Reader::read(self::STORED_BY_ORGANIZER);
+        $before = $stored->serialize();
+        $message = self::organizerMessage('REQUEST', 'mailto:', 'mailto:');
+        $message->authorizedFormerOrganizers = ['mailto:o@example.com'];
+
+        try {
+            (new Broker())->processMessage($message, $stored);
+            self::fail('The REQUEST from a blank sender was accepted.');
+        } catch (ITipException) {
+        }
+
+        self::assertSame($before, $stored->serialize());
+    }
 }
