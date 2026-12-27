@@ -53,6 +53,13 @@ class TimeZoneUtil
     private const FINDER_CACHE_LIMIT = 100;
 
     /**
+     * The most TZIDs kept per document in $resolved: more than the VTIMEZONEs
+     * of a real document, so that using them in turn does not read their
+     * observances again.
+     */
+    private const RESOLVED_LIMIT = 10000;
+
+    /**
      * The VTIMEZONEs of each document by TZID, so that a lookup does not
      * scan all the VTIMEZONEs of a document that holds many. The index is
      * valid while the document's VTIMEZONE revision is unchanged. Each
@@ -93,16 +100,17 @@ class TimeZoneUtil
     private \WeakMap $contradictions;
 
     /**
-     * Per document, the zone found for a known TZID name that its
-     * VTIMEZONEs do not contradict, while the document's VTIMEZONE revision
-     * is unchanged: the answer of findTimeZone() for each later DATE-TIME
-     * of the document with that TZID, without the finder cache and the
-     * contradiction memo in front of it. Keyed as $finderCache, and reset
-     * with it: no guesser is used on that path. As with $contradictions, a
-     * TZID or a TZOFFSETTO changed in place with setValue() is not seen
-     * until the revision changes. Its values do not reference the document.
+     * Per document, the zone found for a TZID, false for none, while the
+     * document's VTIMEZONE revision is unchanged: the answer of
+     * findTimeZone() for each later DATE-TIME of the document with that
+     * TZID, without the finder cache and the contradiction memo in front of
+     * it, nor the guessers, which read all the observances of a VTIMEZONE.
+     * Keyed as $finderCache, and reset with the finders and the guessers.
+     * As with $contradictions, a value of a VTIMEZONE changed in place with
+     * setValue() is not seen until the revision changes. Its values do not
+     * reference the document.
      *
-     * @var \WeakMap<Component, array{revision: int, zones: array<string, \DateTimeZone>}>
+     * @var \WeakMap<Component, array{revision: int, zones: array<string, \DateTimeZone|false>}>
      */
     private \WeakMap $resolved;
 
@@ -129,6 +137,7 @@ class TimeZoneUtil
     private function addGuesser(string $key, TimezoneGuesser $guesser): void
     {
         $this->timezoneGuessers[$key] = $guesser;
+        $this->resolved = new \WeakMap();
     }
 
     private function addFinder(string $key, TimezoneFinder $finder): void
@@ -159,57 +168,20 @@ class TimeZoneUtil
             $revision = $vcalendar->getVTimeZoneRevision();
             $memo = $this->resolved[$vcalendar] ?? null;
             if (null !== $memo && $memo['revision'] === $revision && isset($memo['zones'][$key])) {
-                return $memo['zones'][$key];
-            }
-        }
-
-        // A known name (Windows, Exchange, Lotus, IANA) is preferred to the
-        // document's VTIMEZONE, which Outlook often writes with its 1601
-        // rules only, unless that VTIMEZONE gives none of the offsets the
-        // zone has ever had: it then defines another zone.
-        $mapped = $this->findWithFinders($tzid, $failIfUncertain);
-        if ($mapped instanceof \DateTimeZone) {
-            if (!$vcalendar) {
-                return $mapped;
-            }
-            if (!$this->contradictsInDocument($vcalendar, "mapped\0".$tzid, $mapped, fn () => $this->findVTimeZones($tzid, $vcalendar))) {
-                if (null === $memo || $memo['revision'] !== $revision || count($memo['zones']) >= self::FINDER_CACHE_LIMIT) {
+                $timezone = $memo['zones'][$key];
+            } else {
+                $timezone = $this->resolve($tzid, $vcalendar, $failIfUncertain) ?? false;
+                if (null === $memo || $memo['revision'] !== $revision || count($memo['zones']) >= self::RESOLVED_LIMIT) {
                     $memo = ['revision' => $revision, 'zones' => []];
                 }
-                $memo['zones'][$key] = $mapped;
+                $memo['zones'][$key] = $timezone;
                 $this->resolved[$vcalendar] = $memo;
-
-                return $mapped;
             }
+        } else {
+            $timezone = $this->findWithFinders($tzid, $failIfUncertain) ?? false;
         }
-
-        $vtimezones = $vcalendar ? $this->findVTimeZones($tzid, $vcalendar) : [];
-        // When nothing follows the VTIMEZONE better: the known name, else
-        // the first guess that contradicts it, rather than the default zone.
-        $fallback = $mapped;
-
-        // Each VTIMEZONE with that TZID in turn, as a guesser may fail on
-        // one of them.
-        foreach ($vtimezones as $vtimezone) {
-            foreach ($this->timezoneGuessers as $timezoneGuesser) {
-                $timezone = $timezoneGuesser->guess($vtimezone, $failIfUncertain);
-                if (!$timezone instanceof \DateTimeZone) {
-                    continue;
-                }
-                // A guess from a name (X-LIC-LOCATION, X-MICROSOFT-CDO-TZID)
-                // may contradict the observances as well, whether the TZID
-                // is a known name or not.
-                \assert($vcalendar instanceof Component);
-                $key = "guess\0".$tzid."\0".spl_object_id($vtimezone)."\0".$timezone->getName();
-                if (!$this->contradictsInDocument($vcalendar, $key, $timezone, fn () => [$vtimezone])) {
-                    return $timezone;
-                }
-                $fallback ??= $timezone;
-            }
-        }
-
-        if ($fallback instanceof \DateTimeZone) {
-            return $fallback;
+        if ($timezone instanceof \DateTimeZone) {
+            return $timezone;
         }
 
         if ($failIfUncertain) {
@@ -218,6 +190,47 @@ class TimeZoneUtil
 
         // If we got all the way here, we default to whatever has been set as the PHP default timezone.
         return new \DateTimeZone(date_default_timezone_get());
+    }
+
+    /**
+     * The zone of a TZID of a document, or null when nothing tells it.
+     */
+    private function resolve(string $tzid, Component $vcalendar, bool $failIfUncertain): ?\DateTimeZone
+    {
+        // A known name (Windows, Exchange, Lotus, IANA) is preferred to the
+        // document's VTIMEZONE, which Outlook often writes with its 1601
+        // rules only, unless that VTIMEZONE gives none of the offsets the
+        // zone has ever had: it then defines another zone.
+        $mapped = $this->findWithFinders($tzid, $failIfUncertain);
+        if ($mapped instanceof \DateTimeZone
+            && !$this->contradictsInDocument($vcalendar, "mapped\0".$tzid, $mapped, fn () => $this->findVTimeZones($tzid, $vcalendar))) {
+            return $mapped;
+        }
+
+        // When nothing follows the VTIMEZONE better: the known name, else
+        // the first guess that contradicts it, rather than the default zone.
+        $fallback = $mapped;
+
+        // Each VTIMEZONE with that TZID in turn, as a guesser may fail on
+        // one of them.
+        foreach ($this->findVTimeZones($tzid, $vcalendar) as $vtimezone) {
+            foreach ($this->timezoneGuessers as $timezoneGuesser) {
+                $timezone = $timezoneGuesser->guess($vtimezone, $failIfUncertain);
+                if (!$timezone instanceof \DateTimeZone) {
+                    continue;
+                }
+                // A guess from a name (X-LIC-LOCATION, X-MICROSOFT-CDO-TZID)
+                // may contradict the observances as well, whether the TZID
+                // is a known name or not.
+                $key = "guess\0".$tzid."\0".spl_object_id($vtimezone)."\0".$timezone->getName();
+                if (!$this->contradictsInDocument($vcalendar, $key, $timezone, fn () => [$vtimezone])) {
+                    return $timezone;
+                }
+                $fallback ??= $timezone;
+            }
+        }
+
+        return $fallback;
     }
 
     /**
