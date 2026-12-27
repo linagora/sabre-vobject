@@ -286,4 +286,27 @@ class BrokerProcessOlderReplyTest extends TestCase
     {
         return ['few' => [0], 'many' => [3]];
     }
+
+    /**
+     * A REPLY made by the broker, applied without having been serialized.
+     */
+    public function testAReplyOfTheBrokerIsAppliedAsIs(): void
+    {
+        // Later than the REPLY: only its SEQUENCE tells it is not older.
+        $stored = self::stored(3, gmdate('Ymd\THis\Z', time() + 3600));
+        $request = (new Broker())->parseEvent($stored, 'mailto:o@x')[0];
+        $copy = (new Broker())->processMessage($request);
+        self::assertInstanceOf(VCalendar::class, $copy);
+        $accepted = clone $copy;
+        $accepted->VEVENT->ATTENDEE['PARTSTAT'] = 'ACCEPTED';
+
+        $replies = (new Broker())->parseEvent($accepted, 'mailto:a@x', $copy);
+        self::assertCount(1, $replies);
+        self::assertSame('REPLY', $replies[0]->method);
+        self::assertSame(3, $replies[0]->message->VEVENT->SEQUENCE->getValue());
+        (new Broker())->processMessage($replies[0], $stored);
+
+        self::assertSame(['ACCEPTED'], self::partStats($stored));
+        self::assertStringEndsWith('/3/master', (string) $stored->VEVENT->ATTENDEE['X-LAST-REPLY']);
+    }
 }
