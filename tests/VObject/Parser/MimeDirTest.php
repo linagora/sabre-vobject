@@ -631,4 +631,39 @@ EOF;
         $tokenized['value'] ??= '';
         self::assertSame($tokenized, $scanned);
     }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function linesWithARunThatIsNotAValue(): array
+    {
+        $run = str_repeat('=a', 200000);
+
+        return [
+            'before a quote' => ['X;A='.$run.'":v', ''],
+            'after a quoted value' => ['X;A="b"'.$run.'":v', ''],
+            'in a quoted value that no delimiter follows' => ['X;A="'.$run.'"z:v', ''],
+            'whose last equal sign has a quoted value' => ['X;A=a=a="b":v', 'b'],
+        ];
+    }
+
+    /**
+     * Each equal sign of the run must not read it again up to its end. The
+     * just-in-time compiler of PCRE hides it.
+     */
+    #[DataProvider('linesWithARunThatIsNotAValue')]
+    public function testARunThatIsNotAParameterValueIsReadOnce(string $line, string $value): void
+    {
+        $jit = ini_set('pcre.jit', '0');
+        try {
+            $start = microtime(true);
+            $vcal = (new MimeDir())->parse("BEGIN:VCALENDAR\r\n$line\r\nEND:VCALENDAR\r\n");
+            self::assertLessThan(1.0, microtime(true) - $start);
+        } finally {
+            ini_set('pcre.jit', (string) $jit);
+        }
+
+        self::assertSame('v', (string) $vcal->X);
+        self::assertSame($value, (string) $vcal->X['A']);
+    }
 }
