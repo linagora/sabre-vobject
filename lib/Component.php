@@ -630,9 +630,12 @@ class Component extends Node
      */
     public function __isset(string $name): bool
     {
-        if (isset($this->sharedNames[strtoupper($name)])) {
+        $key = strtoupper($name);
+        // A dot separates a group, and an empty name stands for all of them:
+        // select() reads those.
+        if (isset($this->sharedNames[$key]) && '' !== $key && !str_contains($key, '.')) {
             // Nothing is returned: they stay shared.
-            return count($this->children[strtoupper($name)]) > 0;
+            return count($this->children[$key]) > 0;
         }
         $matches = $this->select($name);
 

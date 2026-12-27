@@ -168,4 +168,40 @@ class ComponentShareChildrenTest extends TestCase
         self::assertSame("BEGIN:VEVENT\r\nSUMMARY:one\r\nEND:VEVENT\r\n", $event->serialize());
         self::assertSame("BEGIN:VEVENT\r\nSUMMARY:two\r\nEND:VEVENT\r\n", $copy->serialize());
     }
+
+    /**
+     * @return array<string, array{string, bool}>
+     */
+    public static function namesWithAGroup(): array
+    {
+        return [
+            'a name that has a dot after its group' => ['X-A.EMAIL', false],
+            'its group and name' => ['item1.X-A.EMAIL', true],
+            'a group and a name, next to a property named the same' => ['G.X-B', true],
+            'another group' => ['H.X-B', false],
+            'without a group' => ['.UID', true],
+            'without a group, for a property that has one' => ['.X-B', false],
+            'a group only' => ['G.', true],
+            'an empty name' => ['', false],
+        ];
+    }
+
+    #[DataProvider('namesWithAGroup')]
+    public function testIssetReadsTheGroupOfASharedProperty(string $name, bool $expected): void
+    {
+        $event = Reader::read(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:x\r\nitem1.X-A.EMAIL:c@example.com\r\n"
+            ."G.X-B:1\r\nG.G.X-B:2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )->VEVENT;
+        self::assertInstanceOf(Component::class, $event);
+        $event->add('EMPTY.', 'a property without a name');
+        self::assertSame($expected, $event->__isset($name));
+
+        $event->shareChildren();
+        $copy = clone $event;
+
+        self::assertSame($expected, $event->__isset($name));
+        self::assertSame($expected, $copy->__isset($name));
+        self::assertSame($expected, [] !== $copy->select($name));
+    }
 }
