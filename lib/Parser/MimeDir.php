@@ -717,6 +717,12 @@ class MimeDir extends Parser
         $safeChar = '^";:,';
         $qSafeChar = '^"';
 
+        // The regex skips what it cannot match. A run of safe characters that
+        // no delimiter follows is not a value, and neither is any part of it,
+        // except from its last character, which may be an equal sign before a
+        // quoted value. Without the last alternative, each equal sign in the
+        // run would read it again up to its end, which is quadratic. Without
+        // a repeated group, as each repetition counts for the backtrack limit.
         $regex = "/
             ^(?P<name> [$propNameToken]+ ) (?=[;:])        # property name
             |
@@ -725,9 +731,11 @@ class MimeDir extends Parser
             ;(?P<paramName> [$paramNameToken]+) (?=[=;:])  # parameter name
             |
             (=|,)(?P<paramValue>                           # parameter value
-                (?: [$safeChar]*) |
+                (?: [$safeChar]*+) |
                 \"(?: [$qSafeChar]+)\"
             ) (?=[;:,])
+            |
+            (?:=|,)[$safeChar]*(?!\")(*SKIP)(*FAIL)        # not a value: see above
             /xi";
 
         return $regex;
