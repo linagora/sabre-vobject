@@ -304,30 +304,6 @@ class VCalendar extends VObject\Document
             $timeZone = new \DateTimeZone('UTC');
         }
 
-        $stripTimezones = function (Component $component) use ($timeZone, &$stripTimezones): Component {
-            foreach ($component->children() as $componentChild) {
-                if ($componentChild instanceof Property\ICalendar\DateTime && $componentChild->hasTime()) {
-                    $utcParts = self::utcParts($componentChild);
-                    if (null !== $utcParts) {
-                        // Reading back and writing a UTC value gives its
-                        // text again.
-                        $componentChild->setParts($utcParts);
-                        continue;
-                    }
-                    $dt = $componentChild->getDateTimes($timeZone);
-                    // We only need to update the first timezone, because
-                    // setDateTimes will match all other timezones to the
-                    // first.
-                    $dt[0] = $dt[0]->setTimeZone(new \DateTimeZone('UTC'));
-                    $componentChild->setDateTimes($dt);
-                } elseif ($componentChild instanceof Component) {
-                    $stripTimezones($componentChild);
-                }
-            }
-
-            return $component;
-        };
-
         // A UID is recurring when any of its VEVENTs is: its other VEVENTs,
         // such as a master without RRULE whose instance was overridden, are
         // then expanded with it.
@@ -378,11 +354,14 @@ class VCalendar extends VObject\Document
                     \DateTimeImmutable::createFromInterface($start)->setTimezone($timeZone),
                     \DateTimeImmutable::createFromInterface($end)->setTimezone($timeZone)
                 )) {
-                    $newChildren[] = self::withoutInvertedEnd($stripTimezones(clone $child));
+                    $event = clone $child;
+                    self::stripTimezones($event->children(), $timeZone);
+                    $newChildren[] = self::withoutInvertedEnd($event);
                 }
             }
         }
 
+        $expandedLines = 0;
         foreach ($recurringEvents as $events) {
             try {
                 $it = new EventIterator($events, null, $timeZone);
@@ -394,15 +373,101 @@ class VCalendar extends VObject\Document
             }
             $it->fastForward($start);
 
+            $instances = 0;
+            $linesPerInstance = null;
             while ($it->valid() && $it->getDTStart() < $end) {
                 if ($it->getDTEnd() > $start) {
-                    $newChildren[] = self::withoutInvertedEnd($stripTimezones($it->getEventObjectInUtc()));
+                    if ($it->getCurrentOverride()) {
+                        $event = $it->getEventObjectInUtc();
+                        self::stripTimezones($event->children(), $timeZone);
+                    } else {
+                        // The instances share what is not one of their own
+                        // dates: it is converted once, in the master.
+                        if (1 === ++$instances) {
+                            self::stripMasterTimezones($events, $timeZone);
+                        }
+                        $event = $it->getEventObjectInUtc();
+                        foreach (self::INSTANCE_DATES as $name) {
+                            self::stripTimezones($event->select($name), $timeZone);
+                        }
+                        // Not the first one, which is no larger than the
+                        // event it comes from.
+                        if ($instances > 1) {
+                            $linesPerInstance ??= self::countLines($event->serialize());
+                            $expandedLines += $linesPerInstance;
+                            if (VObject\Settings::$maxExpandedLines >= 0 && $expandedLines > VObject\Settings::$maxExpandedLines) {
+                                throw new VObject\Recur\MaxInstancesExceededException('The expanded events have more than '.VObject\Settings::$maxExpandedLines.' lines');
+                            }
+                        }
+                    }
+                    $newChildren[] = self::withoutInvertedEnd($event);
                 }
                 $it->next();
             }
         }
 
         return new self($newChildren);
+    }
+
+    /**
+     * The lines of a component for Settings::$maxExpandedLines: a folded line
+     * is one, plus one per 1000 bytes.
+     */
+    private static function countLines(string $serialized): int
+    {
+        return substr_count($serialized, "\n") - substr_count($serialized, "\n ") + intdiv(strlen($serialized), 1000);
+    }
+
+    /**
+     * The properties of an instance that are not those of its master.
+     */
+    private const INSTANCE_DATES = ['DTSTART', 'DTEND', 'RECURRENCE-ID'];
+
+    /**
+     * Converts the times among these properties, and in these components, to
+     * UTC.
+     *
+     * @param array<Component|Property> $nodes
+     */
+    private static function stripTimezones(array $nodes, \DateTimeZone $timeZone): void
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof Property\ICalendar\DateTime && $node->hasTime()) {
+                $utcParts = self::utcParts($node);
+                if (null !== $utcParts) {
+                    // Reading back and writing a UTC value gives its text
+                    // again.
+                    $node->setParts($utcParts);
+                    continue;
+                }
+                $dt = $node->getDateTimes($timeZone);
+                // We only need to update the first timezone, because
+                // setDateTimes will match all other timezones to the first.
+                $dt[0] = $dt[0]->setTimeZone(new \DateTimeZone('UTC'));
+                $node->setDateTimes($dt);
+            } elseif ($node instanceof Component) {
+                self::stripTimezones($node->children(), $timeZone);
+            }
+        }
+    }
+
+    /**
+     * stripTimezones(), for what the instances of a recurring event take from
+     * its master as it is.
+     *
+     * @param Component[] $events the master and its overrides
+     */
+    private static function stripMasterTimezones(array $events, \DateTimeZone $timeZone): void
+    {
+        $ignored = [...self::INSTANCE_DATES, 'RRULE', 'EXDATE', 'RDATE', 'EXRULE'];
+        foreach ($events as $event) {
+            if (!isset($event->{'RECURRENCE-ID'})) {
+                self::stripTimezones(array_filter(
+                    $event->children(),
+                    static fn (Component|Property $child) => !in_array($child->name, $ignored, true)
+                ), $timeZone);
+            }
+        }
     }
 
     /**
