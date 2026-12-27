@@ -165,7 +165,7 @@ class BrokerProcessRequestExceptionsTest extends TestCase
     }
 
     /**
-     * @return iterable<string, array{string[], string[], string[]}>
+     * @return iterable<string, array{string[], string[]}>
      */
     public static function invalidDates(): iterable
     {
@@ -175,31 +175,39 @@ class BrokerProcessRequestExceptionsTest extends TestCase
         yield 'stored, before the one to replace' => [
             [self::event('1', $first), self::event('invalid', ':tomorrow'), self::event('2', $second)],
             [self::event('new 1', $first), self::event('new 2', $second)],
-            ['invalid', '2', 'new 1'],
         ];
         yield 'in the request' => [
             [self::event('1', $first), self::event('2', $second)],
             [self::event('new 1', $first), self::event('invalid', ':tomorrow')],
-            ['2', 'new 1'],
+        ];
+        yield 'in the request, onto an object with a time zone' => [
+            [self::NEW_YORK, self::event('1', ';TZID=Office:20260102T050000')],
+            [self::NEW_YORK, self::event('invalid', ':tomorrow')],
+        ];
+        yield 'in the request, with a master' => [
+            [self::NEW_YORK, "VEVENT:x\r\n", self::event('master'), self::event('1', $first)],
+            [self::NEW_YORK, self::event('new master'), self::event('new 1', $first), self::event('invalid', ':tomorrow')],
         ];
     }
 
     /**
      * @param string[] $stored
      * @param string[] $request
-     * @param string[] $expected
      */
     #[DataProvider('invalidDates')]
-    public function testADateThatIsNotValidIsAnErrorWhenItIsCompared(array $stored, array $request, array $expected): void
+    public function testARequestWithADateThatIsNotValidChangesNothing(array $stored, array $request): void
     {
         $stored = self::calendar(...$stored);
+        $before = $stored->serialize();
 
         try {
             self::process($stored, self::calendar(...$request));
             self::fail('The date is not valid');
         } catch (InvalidDataException) {
-            // The events before it are merged.
-            self::assertSame($expected, self::summaries($stored));
+            self::assertSame($before, $stored->serialize());
+        }
+        foreach ($stored->getComponents() as $component) {
+            self::assertSame($stored, $component->parent);
         }
     }
 }

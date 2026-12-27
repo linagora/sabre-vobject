@@ -345,23 +345,32 @@ class Broker
 
             // We need to update an existing object with all the new information.
             // We start by removing all non-VEVENT components (VTIMEZONE, etc.)
-            $existingObject->removeChildren(array_filter(
+            $removed = array_filter(
                 $existingObject->getComponents(),
                 static fn (Component $component) => 'VEVENT' !== $component->name
-            ));
+            );
 
             // Then we search for a master event in the iTip, if we find it we remove all VEVENT from the original
             // calendar object, as we will later add new components from the iTip
             foreach (self::events($itipMessage->message) as $vEvent) {
                 if (!isset($vEvent->{'RECURRENCE-ID'})) {
                     // Not the properties named VEVENT.
-                    $existingObject->removeChildren(self::events($existingObject));
+                    $removed = [...$removed, ...self::events($existingObject)];
 
                     break;
                 }
             }
+            $existingObject->removeChildren($removed);
 
-            $this->mergeRequestComponents($itipMessage->message, $existingObject);
+            try {
+                $this->mergeRequestComponents($itipMessage->message, $existingObject);
+            } catch (\Throwable $e) {
+                // A message that is refused changes nothing.
+                foreach ($removed as $component) {
+                    $existingObject->add($component);
+                }
+                throw $e;
+            }
         }
 
         return $existingObject;
@@ -374,7 +383,7 @@ class Broker
      * The exceptions of the existing object are indexed by their date once,
      * in their order and only as far as the search goes: a date that is not
      * valid is an error when the search reaches it, not when an exception
-     * before it is the one to replace.
+     * before it is the one to replace. Nothing is added nor replaced then.
      *
      * @throws InvalidDataException
      */
@@ -388,11 +397,12 @@ class Broker
         $exceptions = [];
         $exceptionCount = 0;
         $replaced = [];
+        $allAdded = [];
 
         try {
             foreach ($message->getComponents() as $component) {
                 if ('VEVENT' !== $component->name) {
-                    $existingObject->add(clone $component);
+                    $allAdded[] = $existingObject->add(clone $component);
                     continue;
                 }
                 if (isset($component->{'RECURRENCE-ID'})) {
@@ -421,12 +431,15 @@ class Broker
                 $added = clone $component;
                 self::normalizeDtStamp($added);
                 $existingObject->add($added);
+                $allAdded[] = $added;
                 $events[] = $added;
             }
-        } finally {
-            // All at once: each removal goes through the list of events.
-            $existingObject->removeChildren($replaced);
+        } catch (\Throwable $e) {
+            $existingObject->removeChildren($allAdded);
+            throw $e;
         }
+        // All at once: each removal goes through the list of events.
+        $existingObject->removeChildren($replaced);
     }
 
     /**
@@ -473,6 +486,9 @@ class Broker
                 }
             }
 
+            // Changed once all the dates are read: a message that is refused
+            // changes nothing.
+            $cancelledEvents = [];
             $cancelledOverrides = [];
             foreach (self::events($existingObject) as $vevent) {
                 $recurIdTimestamp = isset($vevent->{'RECURRENCE-ID'}) ? self::recurrenceId($vevent)->getTimeStamp() : 'master';
@@ -482,13 +498,15 @@ class Broker
                 // calendar without any VEVENT: the override is marked
                 // cancelled instead.
                 if ($cancelWholeEvent || (!$masterObject && isset($instancesToCancel[$recurIdTimestamp]))) {
-                    $vevent->STATUS = 'CANCELLED';
-                    self::recordCancel($vevent, $itipMessage, $sent);
+                    $cancelledEvents[] = $vevent;
                 } elseif (isset($instancesToCancel[$recurIdTimestamp])) {
                     $cancelledOverrides[] = $vevent;
                 }
             }
-            $existingObject->removeChildren($cancelledOverrides);
+            foreach ($cancelledEvents as $vevent) {
+                $vevent->STATUS = 'CANCELLED';
+                self::recordCancel($vevent, $itipMessage, $sent);
+            }
 
             // Without a master, the cancelled instances were marked above and
             // there is no EXDATE to update.
@@ -541,6 +559,7 @@ class Broker
                     $masterObject->EXDATE['TZID'] = $masterObject->DTSTART['TZID'];
                 }
             }
+            $existingObject->removeChildren($cancelledOverrides);
         }
 
         return $existingObject;
