@@ -26,6 +26,12 @@ class XML extends Parser
     public const XCARD_NAMESPACE = 'urn:ietf:params:xml:ns:vcard-4.0';
 
     /**
+     * The names of components, properties and groups. The writer keeps the
+     * dots and underscores that MimeDir accepts in them.
+     */
+    private const NAME_REGEX = '/^[A-Z0-9._-]+\z/i';
+
+    /**
      * The input data.
      */
     protected ?array $input = null;
@@ -137,6 +143,7 @@ class XML extends Parser
      * Parse a xCard component.
      *
      * @throws InvalidDataException
+     * @throws ParseException
      */
     protected function parseVCardComponents(Component $parentComponent): void
     {
@@ -148,6 +155,7 @@ class XML extends Parser
      * Parse xCalendar and xCard properties.
      *
      * @throws InvalidDataException
+     * @throws ParseException
      */
     protected function parseProperties(Component $parentComponent, string $propertyNamePrefix = ''): void
     {
@@ -186,17 +194,29 @@ class XML extends Parser
 
             // xCard group.
             if ('group' === $propertyName) {
-                if (!isset($xmlProperty['attributes']['name'])) {
+                $group = $xmlProperty['attributes']['name'] ?? null;
+                if (null === $group) {
                     continue;
+                }
+                // Written as-is when serializing to MimeDir, as the name of
+                // the property: it must not be able to produce another line.
+                if (!is_string($group) || !preg_match(self::NAME_REGEX, $group)) {
+                    throw new ParseException('Invalid group name');
                 }
 
                 $this->pointer = &$xmlProperty['value'];
                 $this->parseProperties(
                     $parentComponent,
-                    strtoupper($xmlProperty['attributes']['name']).'.'
+                    strtoupper($group).'.'
                 );
 
                 continue;
+            }
+
+            // Nor must a property be a component boundary, with or without
+            // a group.
+            if (!preg_match(self::NAME_REGEX, $propertyName) || preg_match('/(?:^|\.)(?:BEGIN|END)?\z/i', $propertyName)) {
+                throw new ParseException('Invalid property name: '.$propertyName);
             }
 
             // Collect parameters.
@@ -315,6 +335,9 @@ class XML extends Parser
 
         foreach ($components as $component) {
             $componentName = static::getTagName($component['name']);
+            if (!preg_match(self::NAME_REGEX, $componentName)) {
+                throw new ParseException('Invalid component name: '.$componentName);
+            }
             $currentComponent = $this->root->createComponent(
                 $componentName,
                 null,
