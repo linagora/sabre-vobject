@@ -752,4 +752,70 @@ ICS;
 
         self::assertSame('Moved', (string) $result->VEVENT->SUMMARY);
     }
+
+    /**
+     * @return \Generator<string, array{string, string}>
+     */
+    public static function organizersNotAllTheSender(): \Generator
+    {
+        foreach (['REQUEST', 'CANCEL'] as $method) {
+            yield "$method, a second one" => [$method, "ORGANIZER:mailto:o@example.com\r\nORGANIZER:mailto:m@example.com"];
+            yield "$method, a second one that is blank" => [$method, "ORGANIZER:mailto:o@example.com\r\nORGANIZER:mailto:"];
+            yield "$method, a component" => [$method, "BEGIN:ORGANIZER\r\nEND:ORGANIZER"];
+            yield "$method, a component after the sender" => [$method, "ORGANIZER:mailto:o@example.com\r\nBEGIN:ORGANIZER\r\nEND:ORGANIZER"];
+        }
+    }
+
+    /**
+     * A second ORGANIZER would be stored in the copy of the recipient.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('organizersNotAllTheSender')]
+    public function testOrganizerMessageWithAnOrganizerThatIsNotItsSenderIsRefused(string $method, string $organizers): void
+    {
+        $stored = Reader::read(self::STORED_BY_ORGANIZER);
+        $before = $stored->serialize();
+        $message = self::organizerMessage($method, 'mailto:o@example.com');
+        $message->message = Reader::read(str_replace('ORGANIZER:mailto:o@example.com', $organizers, $message->message->serialize()));
+
+        try {
+            (new Broker())->processMessage($message, $stored);
+            self::fail('The '.$method.' with an ORGANIZER that is not its sender was accepted.');
+        } catch (ITipException $e) {
+            self::assertSame('The ORGANIZER of the '.$method.' is not its sender.', $e->getMessage());
+        }
+
+        self::assertSame($before, $stored->serialize());
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('organizersNotAllTheSender')]
+    public function testOrganizerMessageOntoAStoredEventWithAnotherOrganizerIsRefused(string $method, string $organizers): void
+    {
+        $stored = Reader::read(str_replace('ORGANIZER:mailto:o@example.com', $organizers, self::STORED_BY_ORGANIZER));
+        $before = $stored->serialize();
+
+        try {
+            (new Broker())->processMessage(self::organizerMessage($method, 'mailto:o@example.com'), $stored);
+            self::fail('The '.$method.' onto an event with another ORGANIZER was accepted.');
+        } catch (ITipException $e) {
+            self::assertSame('The sender of a '.$method.' is not the organizer of the stored event.', $e->getMessage());
+        }
+
+        self::assertSame($before, $stored->serialize());
+    }
+
+    public function testANewInviteWithTwoOrganizersIsRefused(): void
+    {
+        $message = self::organizerMessage('REQUEST', 'mailto:o@example.com');
+        $withOrganizers = static fn (string $organizers) => Reader::read(
+            str_replace('ORGANIZER:mailto:o@example.com', $organizers, self::STORED_BY_ORGANIZER)
+        );
+
+        $message->message = $withOrganizers("ORGANIZER:mailto:o@example.com\r\nORGANIZER:MAILTO:O@example.com");
+        self::assertCount(2, (new Broker())->processMessage($message)->VEVENT->select('ORGANIZER'));
+
+        $message->message = $withOrganizers("ORGANIZER:mailto:o@example.com\r\nORGANIZER:mailto:m@example.com");
+        $this->expectException(ITipException::class);
+        $this->expectExceptionMessage('An event of the REQUEST has several ORGANIZERs.');
+        (new Broker())->processMessage($message);
+    }
 }

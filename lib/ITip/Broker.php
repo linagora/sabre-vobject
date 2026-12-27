@@ -332,6 +332,7 @@ class Broker
         if (!$existingObject) {
             // This is a new invite, and we're just going to copy over
             // all the components from the invite.
+            self::assertOneOrganizer($itipMessage->message);
             $existingObject = new VCalendar();
             foreach ($itipMessage->message->getComponents() as $component) {
                 $added = clone $component;
@@ -1654,16 +1655,47 @@ class Broker
             }
         }
         foreach ($storedEvents as $vevent) {
-            if (!isset($vevent->ORGANIZER)) {
-                throw new ITipException('The sender of a '.$itipMessage->method.' is not the organizer of the stored event.');
-            }
-            if (!in_array(self::normalizedAddressString((string) $vevent->ORGANIZER->getValue()), $acceptedOrganizers, true)) {
+            if (!isset($vevent->ORGANIZER) || !self::hasOnlyOrganizers($vevent, $acceptedOrganizers)) {
                 throw new ITipException('The sender of a '.$itipMessage->method.' is not the organizer of the stored event.');
             }
         }
         foreach (self::events($itipMessage->message) as $vevent) {
-            if (isset($vevent->ORGANIZER) && self::normalizedAddressString((string) $vevent->ORGANIZER->getValue()) !== $sender) {
+            if (!self::hasOnlyOrganizers($vevent, [$sender])) {
                 throw new ITipException('The ORGANIZER of the '.$itipMessage->method.' is not its sender.');
+            }
+        }
+    }
+
+    /**
+     * Whether each ORGANIZER of an event is one of these addresses: an event
+     * should have one at most, but a second one would be stored unchecked. A
+     * component of that name is not an address.
+     *
+     * @param string[] $addresses normalized
+     */
+    private static function hasOnlyOrganizers(Component $vevent, array $addresses): bool
+    {
+        foreach ($vevent->select('ORGANIZER') as $organizer) {
+            if (!$organizer instanceof Property
+                || !in_array(self::normalizedAddressString((string) $organizer->getValue()), $addresses, true)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * An event stored with two organizers could not be updated by either.
+     *
+     * @throws ITipException when an event has several ORGANIZERs that differ
+     */
+    private static function assertOneOrganizer(VCalendar $calendar): void
+    {
+        foreach (self::events($calendar) as $vevent) {
+            $organizer = $vevent->ORGANIZER;
+            if ($organizer && !self::hasOnlyOrganizers($vevent, [self::normalizedAddressString((string) $organizer->getValue())])) {
+                throw new ITipException('An event of the REQUEST has several ORGANIZERs.');
             }
         }
     }
