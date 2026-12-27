@@ -512,13 +512,30 @@ class Component extends Node
     }
 
     /**
+     * Before this component is written in JSON or XML: the text of a date with
+     * a TZID may depend on the VTIMEZONEs of the document it is in, so these
+     * are not read as shared nodes. The other ones stay shared.
+     */
+    private function ownZonedDates(): void
+    {
+        foreach (array_keys($this->sharedNames) as $name) {
+            foreach ($this->children[$name] ?? [] as $child) {
+                if ($child instanceof Property\ICalendar\DateTime && isset($child['TZID'])) {
+                    $this->ownChildren($name);
+                    break;
+                }
+            }
+        }
+    }
+
+    /**
      * This method returns an array, with the representation as it should be
      * encoded in JSON. This is used to create jCard or jCal documents.
      */
     #[\ReturnTypeWillChange]
     public function jsonSerialize(): array
     {
-        $this->ownAllChildren();
+        $this->ownZonedDates();
         $components = [];
         $properties = [];
 
@@ -547,7 +564,7 @@ class Component extends Node
      */
     public function xmlSerialize(Xml\Writer $writer): void
     {
-        $this->ownAllChildren();
+        $this->ownZonedDates();
         $components = [];
         $properties = [];
 

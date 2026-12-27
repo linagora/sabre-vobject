@@ -542,21 +542,20 @@ class EventIterator implements \Iterator
             return $event;
         }
 
-        /** @var VEvent $event */
-        $event = clone $this->masterEvent;
-
-        // Ignoring the following block, because PHPUnit's code coverage
-        // ignores most of these lines, and this messes with our stats.
-        //
-        // @codeCoverageIgnoreStart
-        unset(
-            $event->RRULE,
-            $event->EXDATE,
-            $event->RDATE,
-            $event->EXRULE,
-            $event->{'RECURRENCE-ID'}
-        );
-        // @codeCoverageIgnoreEnd
+        if (null === $this->instanceSource) {
+            $this->instanceSource = clone $this->masterEvent;
+            unset(
+                $this->instanceSource->RRULE,
+                $this->instanceSource->EXDATE,
+                $this->instanceSource->RDATE,
+                $this->instanceSource->EXRULE,
+                $this->instanceSource->{'RECURRENCE-ID'}
+            );
+            // The instances only differ by their dates: they share the rest,
+            // which may be large.
+            $this->instanceSource->shareChildren();
+        }
+        $event = clone $this->instanceSource;
 
         // Each property is looked up once: a magic read selects among all
         // the children, and this runs for every instance. setInstanceDate()
@@ -911,6 +910,12 @@ class EventIterator implements \Iterator
      * A reference to the main (master) event.
      */
     protected ?VEvent $masterEvent = null;
+
+    /**
+     * The master event without its recurrence properties, as of its first
+     * instance: the instances are copies of it, see buildEventObject().
+     */
+    private ?VEvent $instanceSource = null;
 
     /**
      * List of overridden events.

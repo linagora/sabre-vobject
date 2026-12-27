@@ -54,6 +54,24 @@ class Settings
     public static int $maxRecurrences = 3500;
 
     /**
+     * The maximum number of iCalendar lines VCalendar::expand() will generate.
+     *
+     * $maxRecurrences counts the instances of an event, whatever its size: a
+     * large event with many instances would exhaust the memory. The lines
+     * are those of the instances generated from recurrence rules. A long line
+     * counts for one more per 1000 bytes: a value takes much less memory than
+     * as many properties, but an attachment is written again for each
+     * instance. Past this many, expand() throws a
+     * Recur\MaxInstancesExceededException.
+     *
+     * This is a security measure, like $maxRecurrences. The default allows
+     * $maxRecurrences instances of an event of about 140 lines.
+     *
+     * Set this value to -1 to disable this control altogether.
+     */
+    public static int $maxExpandedLines = 500000;
+
+    /**
      * The maximum number of periods a free-busy calculation will merge.
      *
      * FreeBusyGenerator caps each recurring event at $maxRecurrences
