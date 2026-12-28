@@ -1709,12 +1709,16 @@ class Broker
     /**
      * An event stored with two organizers could not be updated by either.
      *
-     * @throws ITipException when an event has several ORGANIZERs that differ
+     * @throws ITipException when an event has several ORGANIZERs that differ,
+     *                       or a component of that name
      */
     private static function assertOneOrganizer(VCalendar $calendar): void
     {
         foreach (self::events($calendar) as $vevent) {
             $organizer = $vevent->ORGANIZER;
+            if ($organizer && !$organizer instanceof Property) {
+                throw new ITipException('The ORGANIZER of an event of the REQUEST is not a property.');
+            }
             if ($organizer && !self::hasOnlyOrganizers($vevent, [self::normalizedAddressString((string) $organizer->getValue())])) {
                 throw new ITipException('An event of the REQUEST has several ORGANIZERs.');
             }

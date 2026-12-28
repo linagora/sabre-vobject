@@ -820,6 +820,41 @@ ICS;
     }
 
     /**
+     * @return array<string, array{string}>
+     */
+    public static function organizersWithAComponent(): array
+    {
+        $component = "BEGIN:ORGANIZER\r\nEND:ORGANIZER";
+
+        return [
+            'a component' => [$component],
+            'a component after the sender' => ["ORGANIZER:mailto:o@example.com\r\n".$component],
+            'a component before the sender' => [$component."\r\nORGANIZER:mailto:o@example.com"],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('organizersWithAComponent')]
+    public function testANewInviteWithAComponentNamedOrganizerIsRefused(string $organizers): void
+    {
+        $event = "BEGIN:VEVENT\r\nUID:u1\r\nDTSTART:20260105T100000Z\r\n";
+        $valid = "ORGANIZER:mailto:o@example.com\r\n";
+        $recurrenceId = "RECURRENCE-ID:20260106T100000Z\r\n";
+        foreach (['master' => [$organizers."\r\n", $valid], 'override' => [$valid, $organizers."\r\n"]] as $where => [$master, $override]) {
+            $message = self::organizerMessage('REQUEST', 'mailto:o@example.com');
+            $message->message = Reader::read("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+                .$event."RRULE:FREQ=DAILY\r\n".$master."END:VEVENT\r\n"
+                .$event.$recurrenceId.$override."END:VEVENT\r\nEND:VCALENDAR\r\n");
+
+            try {
+                (new Broker())->processMessage($message);
+                self::fail('A component named ORGANIZER was accepted in the '.$where.'.');
+            } catch (ITipException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    /**
      * @return array<string, array{string, string}>
      */
     public static function storedDatesThatAreNotValid(): array
