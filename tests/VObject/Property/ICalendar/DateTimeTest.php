@@ -613,4 +613,20 @@ class DateTimeTest extends TestCase
             }
         }
     }
+
+    public function testHasTimeFollowsTheValueParameter(): void
+    {
+        $property = $this->vcal->createProperty('DTSTART', '20260101');
+        self::assertTrue($property->hasTime());
+        foreach (['DATE' => false, 'date' => false, 'DATE-TIME' => true, '' => true] as $value => $hasTime) {
+            $property['value'] = $value;
+            self::assertSame($hasTime, $property->hasTime(), $value);
+        }
+        $property['VALUE'] = ['DATE', 'X'];
+        self::assertTrue($property->hasTime());
+        $property['VALUE'] = 'DATE';
+        self::assertFalse($property->hasTime());
+        unset($property['VALUE']);
+        self::assertTrue($property->hasTime());
+    }
 }

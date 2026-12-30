@@ -103,7 +103,9 @@ class DateTime extends Property
      */
     public function hasTime(): bool
     {
-        return 'DATE' !== strtoupper((string) $this['VALUE']);
+        // Not through offsetGet(): this is asked several times for each date.
+        return !isset($this->parameters['VALUE'])
+            || 'DATE' !== strtoupper((string) $this->parameters['VALUE']->getValue());
     }
 
     /**

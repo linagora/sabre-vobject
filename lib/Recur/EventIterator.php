@@ -577,7 +577,9 @@ class EventIterator implements \Iterator
         // A timed start with a DATE end: the end below is floating when the
         // start, as written, is. That depends on the text of the start, so
         // both are written as they always were.
-        if (null !== $dtEndProp && $dtStartProp->hasTime() && !$dtEndProp->hasTime()) {
+        $startHasTime = $dtStartProp->hasTime();
+        $endHasTime = null !== $dtEndProp && $dtEndProp->hasTime();
+        if (null !== $dtEndProp && $startHasTime && !$endHasTime) {
             $inUtc = false;
         }
 
@@ -585,23 +587,26 @@ class EventIterator implements \Iterator
         // time zone: an RDATE instance keeps the time zone of its RDATE, a
         // TZID or UTC, which must not be written as floating time.
         $dtStart = $this->getDtStart();
-        if ($dtStartProp->hasTime() && $dtStartProp->isFloating()) {
+        $startIsFloating = $dtStartProp->isFloating();
+        if ($startHasTime && $startIsFloating) {
             $dtStart = $dtStart->setTimezone($this->timeZone);
         }
-        $this->setInstanceDate($dtStartProp, $dtStart, $dtStartProp->isFloating(), $inUtc);
+        $this->setInstanceDate($dtStartProp, $dtStart, $startIsFloating, $inUtc && $startHasTime);
         if (null !== $dtEndProp) {
             $dtEnd = $this->getDtEnd();
             $floating = $dtEndProp->isFloating();
             // The end of an instance with a time has a time, even if the
             // master has a DATE in DTEND: a date would truncate it.
-            if ($dtStartProp->hasTime() && !$dtEndProp->hasTime()) {
+            if ($startHasTime && !$endHasTime) {
                 unset($dtEndProp['VALUE']);
+                $endHasTime = true;
+                // As the start is now written, which may be in UTC.
                 $floating = $dtStartProp->isFloating();
             }
-            if ($dtEndProp->hasTime() && $floating) {
+            if ($endHasTime && $floating) {
                 $dtEnd = $dtEnd->setTimezone($this->timeZone);
             }
-            $this->setInstanceDate($dtEndProp, self::notAfterYear9999($dtEnd), $floating, $inUtc);
+            $this->setInstanceDate($dtEndProp, self::notAfterYear9999($dtEnd), $floating, $inUtc && $endHasTime);
         }
         $recurid = clone $dtStartProp;
         $recurid->name = 'RECURRENCE-ID';
@@ -611,12 +616,13 @@ class EventIterator implements \Iterator
     }
 
     /**
-     * Sets a date of an instance from the master, in UTC with $inUtc when
-     * VCalendar::expand() would read it back as the same instant.
+     * Sets a date of an instance from the master, in UTC with $inUtc (for a
+     * property with a time) when VCalendar::expand() would read it back as
+     * the same instant.
      */
     private function setInstanceDate(Property\ICalendar\DateTime $property, \DateTimeImmutable $date, bool $floating, bool $inUtc): void
     {
-        if ($inUtc && $property->hasTime() && $this->readsBackAsTheSameInstant($property, $date, $floating)) {
+        if ($inUtc && $this->readsBackAsTheSameInstant($property, $date, $floating)) {
             $property->setDateTime($date->setTimezone(self::utc()));
 
             return;
