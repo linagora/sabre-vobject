@@ -240,4 +240,94 @@ class BrokerMalformedIncomingMessageTest extends TestCase
         self::assertCount(1, $cancel[0]->message->VEVENT->select('VALARM'));
         self::assertSame('20260302T090000Z', (string) $stored->getBaseComponent('VEVENT')->DTSTART);
     }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function propertyNames(): iterable
+    {
+        foreach (['UID', 'RRULE', 'RDATE', 'EXDATE', 'DTEND', 'DURATION', 'STATUS', 'TRANSP', 'SEQUENCE', 'SUMMARY', 'ORGANIZER', 'ATTENDEE', 'dtstamp'] as $name) {
+            yield $name => [$name];
+        }
+    }
+
+    #[DataProvider('propertyNames')]
+    public function testAMessageWithAComponentNamedAsAPropertyIsRefused(string $name): void
+    {
+        $component = "BEGIN:$name\r\nEND:$name\r\n";
+        $alarm = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\n{$component}END:VALARM\r\n";
+        foreach (['REQUEST', 'CANCEL'] as $method) {
+            foreach ([$component, $alarm] as $lines) {
+                $body = str_replace(["BEGIN:VCALENDAR\r\nVERSION:2.0\r\n", "END:VCALENDAR\r\n", 'END:VEVENT'], ['', '', $lines.'END:VEVENT'], self::EXISTING);
+                foreach ([null, Reader::read(self::EXISTING)] as $stored) {
+                    $before = $stored?->serialize();
+                    try {
+                        (new Broker())->processMessage(self::message($method, $body), $stored);
+                        self::fail("The $method was accepted.");
+                    } catch (ITipException $e) {
+                        self::assertSame('The message has a component with the name of a property.', $e->getMessage());
+                    }
+                    self::assertSame($before, $stored?->serialize());
+                }
+            }
+        }
+    }
+
+    /**
+     * A copy stored before such messages were refused can be answered and
+     * deleted.
+     */
+    #[DataProvider('propertyNames')]
+    public function testAStoredComponentNamedAsAPropertyIsNotSent(string $name): void
+    {
+        $component = "BEGIN:$name\r\nEND:$name\r\n";
+        $stored = str_replace('END:VEVENT', $component.'END:VEVENT', self::EXISTING);
+        $object = Reader::read($stored);
+        $before = $object->serialize();
+
+        $declined = (new Broker())->parseEvent(null, 'mailto:att@x.com', $object);
+        self::assertSame(['REPLY'], array_column($declined, 'method'));
+        self::assertSame($before, $object->serialize());
+
+        $accepted = (new Broker())->parseEvent(str_replace('NEEDS-ACTION', 'ACCEPTED', $stored), 'mailto:att@x.com', $stored);
+        self::assertSame(['REPLY'], array_column($accepted, 'method'));
+
+        $invited = (new Broker())->parseEvent($stored, 'mailto:org@x.com');
+        self::assertSame(['REQUEST'], array_column($invited, 'method'));
+        foreach ([...$declined, ...$accepted, ...$invited] as $message) {
+            self::assertStringNotContainsString("BEGIN:$name", $message->message->serialize());
+        }
+    }
+
+    public function testAnEventWithoutUidIsRefused(): void
+    {
+        $this->expectException(ITipException::class);
+        $this->expectExceptionMessage('An event MUST have a UID property.');
+        (new Broker())->parseEvent(str_replace("UID:meeting-1\r\n", '', self::EXISTING), 'mailto:org@x.com');
+    }
+
+    public function testAnExceptionWhoseRecurrenceIdIsAComponentIsNotTakenForTheMaster(): void
+    {
+        $exception = str_replace(
+            ["BEGIN:VCALENDAR\r\nVERSION:2.0\r\n", "END:VCALENDAR\r\n", 'DTSTART:20260302T09'],
+            ['', '', "BEGIN:RECURRENCE-ID\r\nEND:RECURRENCE-ID\r\nDTSTART:20260303T08"],
+            self::EXISTING
+        );
+        $calendar = self::RECURRING.$exception."END:VCALENDAR\r\n";
+
+        $invited = (new Broker())->parseEvent($calendar, 'mailto:org@x.com');
+        $declined = (new Broker())->parseEvent(null, 'mailto:att@x.com', $calendar);
+
+        self::assertCount(1, $invited);
+        self::assertCount(1, $invited[0]->message->VEVENT);
+        self::assertSame('20260302T090000Z', (string) $invited[0]->message->VEVENT->DTSTART);
+        self::assertSame('FREQ=DAILY;COUNT=5', (string) $invited[0]->message->VEVENT->RRULE);
+        self::assertCount(1, $declined);
+        self::assertSame('20260302T090000Z', (string) $declined[0]->message->VEVENT->DTSTART);
+
+        // No other event is left.
+        $alone = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n".$exception."END:VCALENDAR\r\n";
+        self::assertSame([], (new Broker())->parseEvent($alone, 'mailto:org@x.com'));
+        self::assertSame([], (new Broker())->parseEvent(null, 'mailto:att@x.com', $alone));
+    }
 }

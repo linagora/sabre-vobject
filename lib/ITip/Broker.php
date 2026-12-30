@@ -142,6 +142,7 @@ class Broker
      *
      * @return VCalendar|false|void|null
      *
+     * @throws ITipException                 when the message is refused
      * @throws InvalidDataException
      * @throws MaxInstancesExceededException
      */
@@ -150,6 +151,12 @@ class Broker
         // We only support events at the moment.
         if ('VEVENT' !== $itipMessage->component) {
             return false;
+        }
+
+        if (in_array($itipMessage->method, ['REQUEST', 'CANCEL'], true) && self::hasComponentNamedAsAProperty($itipMessage->message)) {
+            // It would be stored in the copy of the recipient, where reading
+            // that property fails. Only the answer of a REPLY is stored.
+            throw new ITipException('The message has a component with the name of a property.');
         }
 
         switch ($itipMessage->method) {
@@ -206,6 +213,9 @@ class Broker
             if (is_string($oldCalendar)) {
                 $oldCalendar = Reader::read($oldCalendar);
             }
+            // Such a component may be stored: the event can still be changed
+            // and deleted.
+            $oldCalendar = self::withoutComponentsNamedAsProperties($oldCalendar);
             if (!self::events($oldCalendar)) {
                 // We only support events at the moment
                 return [];
@@ -226,6 +236,7 @@ class Broker
             if (is_string($calendar)) {
                 $calendar = Reader::read($calendar);
             }
+            $calendar = self::withoutComponentsNamedAsProperties($calendar);
             if (!self::events($calendar)) {
                 // We only support events at the moment
                 return [];
@@ -1402,6 +1413,9 @@ class Broker
             $eventSignificantChangeHash = '';
             $rrule = [];
 
+            if (!isset($vevent->UID)) {
+                throw new ITipException('An event MUST have a UID property.');
+            }
             if (is_null($uid)) {
                 $uid = $vevent->UID->getValue();
             } else {
@@ -2090,7 +2104,7 @@ class Broker
             }
             $attendeeFound = false;
             foreach ($vevent->select('ATTENDEE') as $attendee) {
-                if (self::isSameAddress($attendee, $itipMessage->sender)) {
+                if ($attendee instanceof Property && self::isSameAddress($attendee, $itipMessage->sender)) {
                     $attendeeFound = true;
                     break;
                 }
@@ -2169,6 +2183,58 @@ class Broker
         }
 
         return null;
+    }
+
+    /**
+     * Whether a component of the calendar, at any level, has the name of an
+     * iCalendar property ("BEGIN:RRULE").
+     */
+    private static function hasComponentNamedAsAProperty(Component $component): bool
+    {
+        foreach ($component->getComponents() as $child) {
+            if (self::isNamedAsAProperty($child) || self::hasComponentNamedAsAProperty($child)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function isNamedAsAProperty(Component $component): bool
+    {
+        return isset(VCalendar::$propertyMap[strtoupper($component->name)]);
+    }
+
+    /**
+     * The calendar, or a copy without its components that have the name of a
+     * property when it has some, nor the events whose RECURRENCE-ID is one.
+     */
+    private static function withoutComponentsNamedAsProperties(VCalendar $calendar): VCalendar
+    {
+        if (!self::hasComponentNamedAsAProperty($calendar)) {
+            return $calendar;
+        }
+        $calendar = clone $calendar;
+        self::removeComponentsNamedAsProperties($calendar);
+
+        return $calendar;
+    }
+
+    private static function removeComponentsNamedAsProperties(Component $component): void
+    {
+        $removed = [];
+        foreach ($component->getComponents() as $child) {
+            if (self::isNamedAsAProperty($child)) {
+                $removed[] = $child;
+            } elseif ($child->select('RECURRENCE-ID') && !$child->firstProperty('RECURRENCE-ID')) {
+                // Without it, an exception would be taken for the master:
+                // which instance it is about is not known.
+                $removed[] = $child;
+            } else {
+                self::removeComponentsNamedAsProperties($child);
+            }
+        }
+        $component->removeChildren($removed);
     }
 
     /**
