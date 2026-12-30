@@ -694,6 +694,26 @@ class ComponentTest extends TestCase
         self::assertSame([], $component->validate(Component::REPAIR));
         self::assertSame(1, $component->defaultsBuilt);
     }
+
+    public function testReadOfTheOnlyMatchForgetsTheEarlierMatches(): void
+    {
+        $component = new VCalendar([], false);
+        $first = $component->add('X-A', '1');
+        $second = $component->add('X-A', '2');
+        self::assertCount(2, $component->{'X-A'});
+        self::assertSame($second, $component->{'X-A'}[1]);
+
+        $component->remove($second);
+
+        self::assertSame($first, $component->{'X-A'});
+        self::assertCount(1, $component->{'X-A'});
+        self::assertSame([$first], iterator_to_array($component->{'X-A'}));
+        self::assertFalse(isset($component->{'X-A'}[1]));
+
+        // A copy goes over itself, not over the node it comes from.
+        $copy = clone $component->{'X-A'};
+        self::assertSame([$copy], iterator_to_array($copy));
+    }
 }
 
 class FakeComponent extends Component

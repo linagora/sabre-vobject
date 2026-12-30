@@ -637,7 +637,13 @@ class Component extends Node
         }
         $firstMatch = current($matches);
         /* @var $firstMatch Property */
-        $firstMatch->setIterator(new ElementList(array_values($matches)));
+        if (1 === count($matches)) {
+            // Without an iterator a node goes over itself. The one of an
+            // earlier read, with other matches, must not stay.
+            $firstMatch->iterator = null;
+        } else {
+            $firstMatch->setIterator(new ElementList(array_values($matches)));
+        }
 
         return $firstMatch;
     }
