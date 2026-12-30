@@ -1145,4 +1145,42 @@ ICS);
             self::assertSame($expected, $lines, $tzid);
         }
     }
+
+    public function testExpandConvertsTheRepeatedDatesOfAnInstance(): void
+    {
+        $vcal = VObject\Reader::read("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\n"
+            ."DTSTART;TZID=Europe/Paris:20260110T100000\r\nDTSTART;TZID=Europe/Paris:20260110T120000\r\n"
+            ."DTEND;TZID=Europe/Paris:20260110T110000\r\nDTEND;TZID=Europe/Paris:20260110T130000\r\n"
+            ."RRULE:FREQ=DAILY;COUNT=2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+
+        $expanded = $vcal->expand(new \DateTimeImmutable('2026-01-01'), new \DateTimeImmutable('2026-02-01'));
+
+        $dates = [];
+        foreach ($expanded->VEVENT as $vevent) {
+            $dates[] = [
+                array_map(strval(...), array_values($vevent->select('DTSTART'))),
+                array_map(strval(...), array_values($vevent->select('DTEND'))),
+            ];
+        }
+        self::assertSame([
+            [['20260110T090000Z', '20260110T110000Z'], ['20260110T100000Z', '20260110T120000Z']],
+            [['20260111T090000Z', '20260110T110000Z'], ['20260111T100000Z', '20260110T120000Z']],
+        ], $dates);
+        self::assertStringNotContainsString('TZID', $expanded->serialize());
+    }
+
+    public function testExpandReplacesTheNegativeDurationOfAnInstance(): void
+    {
+        foreach (['', "DTEND:20260110T110000Z\r\n"] as $dtEnd) {
+            $vcal = VObject\Reader::read("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\n"
+                ."DTSTART:20260110T100000Z\r\n{$dtEnd}DURATION:-PT1H\r\nRRULE:FREQ=DAILY;COUNT=2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+
+            $expanded = $vcal->expand(new \DateTimeImmutable('2026-01-01'), new \DateTimeImmutable('2026-02-01'));
+
+            self::assertCount(2, $expanded->VEVENT);
+            foreach ($expanded->VEVENT as $vevent) {
+                self::assertSame('PT0S', (string) $vevent->DURATION);
+            }
+        }
+    }
 }

@@ -522,11 +522,25 @@ class EventIterator implements \Iterator
     }
 
     /**
+     * Tells if the DTSTART, DTEND and RECURRENCE-ID that the last call to
+     * getEventObjectInUtc() wrote are correct UTC times, with an end that is
+     * not before the start: VCalendar::expand() has nothing to convert or to
+     * check in them.
+     *
+     * @internal
+     */
+    public function instanceDatesAreInUtc(): bool
+    {
+        return $this->instanceDatesAreInUtc;
+    }
+
+    /**
      * @throws MaxInstancesExceededException
      * @throws InvalidDataException
      */
     private function buildEventObject(bool $inUtc): VEvent
     {
+        $this->instanceDatesAreInUtc = false;
         if ($this->currentOverriddenEvent) {
             // An instance does not recur: recurrence properties of an
             // overridden instance are dropped, as from the master's copies.
@@ -591,7 +605,7 @@ class EventIterator implements \Iterator
         if ($startHasTime && $startIsFloating) {
             $dtStart = $dtStart->setTimezone($this->timeZone);
         }
-        $this->setInstanceDate($dtStartProp, $dtStart, $startIsFloating, $inUtc && $startHasTime);
+        $datesAreInUtc = $this->setInstanceDate($dtStartProp, $dtStart, $startIsFloating, $inUtc && $startHasTime);
         if (null !== $dtEndProp) {
             $dtEnd = $this->getDtEnd();
             $floating = $dtEndProp->isFloating();
@@ -606,8 +620,12 @@ class EventIterator implements \Iterator
             if ($endHasTime && $floating) {
                 $dtEnd = $dtEnd->setTimezone($this->timeZone);
             }
-            $this->setInstanceDate($dtEndProp, self::notAfterYear9999($dtEnd), $floating, $inUtc && $endHasTime);
+            $dtEnd = self::notAfterYear9999($dtEnd);
+            $datesAreInUtc = $this->setInstanceDate($dtEndProp, $dtEnd, $floating, $inUtc && $endHasTime)
+                && $datesAreInUtc
+                && $dtEnd->getTimestamp() >= $dtStart->getTimestamp();
         }
+        $this->instanceDatesAreInUtc = $datesAreInUtc;
         $recurid = clone $dtStartProp;
         $recurid->name = 'RECURRENCE-ID';
         $event->add($recurid);
@@ -619,15 +637,21 @@ class EventIterator implements \Iterator
      * Sets a date of an instance from the master, in UTC with $inUtc (for a
      * property with a time) when VCalendar::expand() would read it back as
      * the same instant.
+     *
+     * @return bool whether it is written in UTC, in a year far enough from 0
+     *              and 9999 for its text to be a correct one
      */
-    private function setInstanceDate(Property\ICalendar\DateTime $property, \DateTimeImmutable $date, bool $floating, bool $inUtc): void
+    private function setInstanceDate(Property\ICalendar\DateTime $property, \DateTimeImmutable $date, bool $floating, bool $inUtc): bool
     {
         if ($inUtc && $this->readsBackAsTheSameInstant($property, $date, $floating)) {
             $property->setDateTime($date->setTimezone(self::utc()));
+            $timestamp = $date->getTimestamp();
 
-            return;
+            return $timestamp >= self::FIRST_CHECKED_TIMESTAMP && $timestamp <= self::LAST_TIMESTAMP - self::OFFSET_MARGIN;
         }
         $property->setDateTime($date, $floating);
+
+        return false;
     }
 
     /**
@@ -690,6 +714,11 @@ class EventIterator implements \Iterator
      */
     private const FIRST_TIMESTAMP = -62167219200;
     private const LAST_TIMESTAMP = 253402300799;
+
+    /**
+     * 0002-01-01T00:00:00Z: DateTimeParser refuses the year 0.
+     */
+    private const FIRST_CHECKED_TIMESTAMP = -62104060800;
 
     /**
      * More than any UTC offset PHP accepts (99:59): an instant further than
@@ -922,6 +951,11 @@ class EventIterator implements \Iterator
      * instance: the instances are copies of it, see buildEventObject().
      */
     private ?VEvent $instanceSource = null;
+
+    /**
+     * See instanceDatesAreInUtc().
+     */
+    private bool $instanceDatesAreInUtc = false;
 
     /**
      * List of overridden events.

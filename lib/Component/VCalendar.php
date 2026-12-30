@@ -377,6 +377,7 @@ class VCalendar extends VObject\Document
             $linesPerInstance = null;
             while ($it->valid() && $it->getDTStart() < $end) {
                 if ($it->getDTEnd() > $start) {
+                    $datesAreInUtc = false;
                     if ($it->getCurrentOverride()) {
                         $event = $it->getEventObjectInUtc();
                         self::stripTimezones($event->children(), $timeZone);
@@ -387,8 +388,15 @@ class VCalendar extends VObject\Document
                             self::stripMasterTimezones($events, $timeZone);
                         }
                         $event = $it->getEventObjectInUtc();
+                        $datesAreInUtc = $it->instanceDatesAreInUtc();
                         foreach (self::INSTANCE_DATES as $name) {
-                            self::stripTimezones($event->select($name), $timeZone);
+                            $dates = $event->select($name);
+                            if ($datesAreInUtc) {
+                                // The iterator only writes the first one: an
+                                // invalid event may have others.
+                                array_shift($dates);
+                            }
+                            self::stripTimezones($dates, $timeZone);
                         }
                         // Not the first one, which is no larger than the
                         // event it comes from.
@@ -400,7 +408,8 @@ class VCalendar extends VObject\Document
                             }
                         }
                     }
-                    $newChildren[] = self::withoutInvertedEnd($event);
+                    // A negative DURATION is replaced there as well.
+                    $newChildren[] = $datesAreInUtc && !isset($event->DURATION) ? $event : self::withoutInvertedEnd($event);
                 }
                 $it->next();
             }
