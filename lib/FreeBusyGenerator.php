@@ -401,11 +401,12 @@ class FreeBusyGenerator
                     case 'VEVENT':
                         /** @var VEvent $component */
                         $times = [];
+                        $uid = (string) $component->UID;
 
                         try {
-                            if ($component->RRULE || $component->RDATE || isset($overriddenUids[(string) $component->UID])) {
+                            if (isset($component->RRULE) || isset($component->RDATE) || isset($overriddenUids[$uid])) {
                                 try {
-                                    $iterator = new EventIterator($object, (string) $component->UID, $this->timeZone);
+                                    $iterator = new EventIterator($object, $uid, $this->timeZone);
                                 } catch (NoInstancesException) {
                                     // This event is recurring, but it doesn't have a single
                                     // instance. We are skipping this event from the output
@@ -442,24 +443,26 @@ class FreeBusyGenerator
                                     break;
                                 }
                                 // The class of these properties follows their VALUE parameter.
-                                if (!$component->DTSTART instanceof DateTime) {
+                                $dtStart = $component->DTSTART;
+                                $dtEnd = $component->DTEND;
+                                if (!$dtStart instanceof DateTime) {
                                     throw new InvalidDataException('DTSTART must be a date or date-time value');
                                 }
-                                if (isset($component->DTEND) && !$component->DTEND instanceof DateTime) {
+                                if (null !== $dtEnd && !$dtEnd instanceof DateTime) {
                                     throw new InvalidDataException('DTEND must be a date or date-time value');
                                 }
-                                $startTime = $component->DTSTART->getDateTime($this->timeZone);
+                                $startTime = $dtStart->getDateTime($this->timeZone);
                                 if ($this->end && $startTime > $this->end) {
                                     break;
                                 }
                                 $endTime = null;
-                                if (isset($component->DTEND)) {
-                                    $endTime = $component->DTEND->getDateTime($this->timeZone);
+                                if (null !== $dtEnd) {
+                                    $endTime = $dtEnd->getDateTime($this->timeZone);
                                 } elseif (isset($component->DURATION)) {
                                     $duration = DateTimeParser::parseDuration((string) $component->DURATION);
                                     $endTime = clone $startTime;
                                     $endTime = $endTime->add($duration);
-                                } elseif (!$component->DTSTART->hasTime()) {
+                                } elseif (!$dtStart->hasTime()) {
                                     $endTime = clone $startTime;
                                     $endTime = $endTime->modify('+1 day');
                                 } else {
