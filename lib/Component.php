@@ -772,7 +772,8 @@ class Component extends Node
     public function validate(int $options = 0): array
     {
         $rules = $this->getValidationRules();
-        $defaults = $this->getDefaults();
+        // Built for the first property that is repaired with one.
+        $defaults = null;
 
         $propertyCounters = [];
 
@@ -834,6 +835,7 @@ class Component extends Node
                         if ($options & self::REPAIR) {
                             if (!isset($propertyCounters[$propName])) {
                                 // A missing property gets its default.
+                                $defaults ??= $this->getDefaults();
                                 if (isset($defaults[$propName])) {
                                     $this->add($propName, $defaults[$propName]);
                                     $repaired = true;

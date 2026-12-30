@@ -667,6 +667,33 @@ class ComponentTest extends TestCase
             [['BAR', 'BAZ', 'ZIM', 'GIR', 'GIR'], 1],
         ];
     }
+
+    public function testDefaultsAreOnlyBuiltForARepair(): void
+    {
+        $component = new class(new VCard(), 'Hi', [], false) extends FakeComponent {
+            public int $defaultsBuilt = 0;
+
+            public function getValidationRules(): array
+            {
+                return ['FOO' => '1', 'BAR' => '1', 'BAZ' => '1'];
+            }
+
+            public function getDefaults(): array
+            {
+                ++$this->defaultsBuilt;
+
+                return ['FOO' => 'a', 'BAR' => 'b', 'BAZ' => 'c'];
+            }
+        };
+
+        self::assertCount(3, $component->validate());
+        self::assertSame(0, $component->defaultsBuilt);
+        self::assertCount(3, $component->validate(Component::REPAIR));
+        self::assertSame(1, $component->defaultsBuilt);
+        self::assertSame(['a', 'b', 'c'], array_map(strval(...), $component->children()));
+        self::assertSame([], $component->validate(Component::REPAIR));
+        self::assertSame(1, $component->defaultsBuilt);
+    }
 }
 
 class FakeComponent extends Component
