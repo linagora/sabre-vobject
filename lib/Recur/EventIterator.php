@@ -153,6 +153,11 @@ class EventIterator implements \Iterator
             throw new InvalidDataException('DURATION must be a duration value');
         }
 
+        // A component may have the name of a property.
+        if (!$masterless && isset($this->masterEvent->RRULE) && !$this->masterEvent->RRULE instanceof Property) {
+            throw new InvalidDataException('RRULE must be a recurrence rule');
+        }
+
         $this->startDate = $this->masterEvent->DTSTART->getDateTime($this->timeZone);
         $this->allDay = !$this->masterEvent->DTSTART->hasTime();
         // A VALUE=DATE property may still hold a date-time (an object stored
@@ -220,6 +225,9 @@ class EventIterator implements \Iterator
         if (!$masterless && isset($this->masterEvent->RDATE)) {
             $rdateLists = [];
             foreach ($this->masterEvent->RDATE as $rdate) {
+                if (!$rdate instanceof Property) {
+                    throw new InvalidDataException('RDATE values must be dates, date-times or periods');
+                }
                 $rdateLists[] = $this->rdateStarts($rdate);
             }
             $rdateValues = array_merge([], ...$rdateLists);

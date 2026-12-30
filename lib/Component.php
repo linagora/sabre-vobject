@@ -442,6 +442,23 @@ class Component extends Node
     }
 
     /**
+     * The first property of that name. The parser accepts a component with
+     * the name of a property, which may come first: it is skipped.
+     *
+     * @internal
+     */
+    public function firstProperty(string $name): ?Property
+    {
+        foreach ($this->select($name) as $child) {
+            if ($child instanceof Property) {
+                return $child;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Turns the object back into a serialized blob.
      */
     public function serialize(): string

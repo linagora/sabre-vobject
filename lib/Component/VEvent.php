@@ -85,6 +85,9 @@ class VEvent extends VObject\Component
             // http://tools.ietf.org/html/rfc5545#page-54
             $effectiveEnd = $this->DTEND->getDateTime($end->getTimezone());
         } elseif (isset($this->DURATION)) {
+            if (!$this->DURATION instanceof VObject\Property) {
+                throw new VObject\InvalidDataException('DURATION must be a duration value');
+            }
             $effectiveEnd = $effectiveStart->add(VObject\DateTimeParser::parseDuration($this->DURATION));
         } elseif (!$this->DTSTART->hasTime()) {
             $effectiveEnd = $effectiveStart->modify('+1 day');

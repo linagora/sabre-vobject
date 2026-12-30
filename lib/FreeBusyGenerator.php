@@ -351,11 +351,11 @@ class FreeBusyGenerator
      */
     private function getFbType(VEvent $event): ?string
     {
-        if (isset($event->TRANSP) && 'TRANSPARENT' === strtoupper((string) $event->TRANSP)) {
+        if ('TRANSPARENT' === strtoupper((string) $event->firstProperty('TRANSP'))) {
             return null;
         }
 
-        return match (isset($event->STATUS) ? strtoupper((string) $event->STATUS) : '') {
+        return match (strtoupper((string) $event->firstProperty('STATUS'))) {
             'CANCELLED' => null,
             'TENTATIVE' => 'BUSY-TENTATIVE',
             default => 'BUSY',
@@ -379,7 +379,7 @@ class FreeBusyGenerator
             $components = $object->getBaseComponents();
             $masterUids = [];
             foreach ($components as $component) {
-                $masterUids[(string) $component->UID] = true;
+                $masterUids[VCalendar::uidOf($component)] = true;
             }
             $overriddenUids = [];
             foreach ($object->select('VEVENT') as $vevent) {
@@ -387,7 +387,7 @@ class FreeBusyGenerator
                 if (!$vevent instanceof Component) {
                     continue;
                 }
-                $uid = (string) $vevent->UID;
+                $uid = VCalendar::uidOf($vevent);
                 if (isset($vevent->{'RECURRENCE-ID'}) && '' !== $uid && !isset($overriddenUids[$uid])) {
                     $overriddenUids[$uid] = true;
                     if (!isset($masterUids[$uid])) {
@@ -401,10 +401,13 @@ class FreeBusyGenerator
                     case 'VEVENT':
                         /** @var VEvent $component */
                         $times = [];
-                        $uid = (string) $component->UID;
+                        $uid = VCalendar::uidOf($component);
 
                         try {
                             if (isset($component->RRULE) || isset($component->RDATE) || isset($overriddenUids[$uid])) {
+                                if ('' === $uid) {
+                                    throw new InvalidDataException('Every VEVENT object must have a UID property');
+                                }
                                 try {
                                     $iterator = new EventIterator($object, $uid, $this->timeZone);
                                 } catch (NoInstancesException) {
@@ -459,6 +462,9 @@ class FreeBusyGenerator
                                 if (null !== $dtEnd) {
                                     $endTime = $dtEnd->getDateTime($this->timeZone);
                                 } elseif (isset($component->DURATION)) {
+                                    if (!$component->DURATION instanceof Property) {
+                                        throw new InvalidDataException('DURATION must be a duration value');
+                                    }
                                     $duration = DateTimeParser::parseDuration((string) $component->DURATION);
                                     $endTime = clone $startTime;
                                     $endTime = $endTime->add($duration);
