@@ -126,4 +126,15 @@ class ComponentPerformanceTest extends TestCase
         self::assertSame(['FREQ=DAILY'], array_map(strval(...), array_values($calendar->VEVENT->select('RRULE'))));
         self::assertCount(100000, array_filter($messages, fn ($m) => 'FREQ is required in RRULE' === $m['message']));
     }
+
+    public function testARepeatedParameterListIsReadInLinearTime(): void
+    {
+        $lines = 'ATTENDEE'.str_repeat(';X=a,b', 100000).":mailto:a@example.org\r\n";
+
+        $start = microtime(true);
+        $calendar = Reader::read(self::vevent($lines));
+        self::assertLessThan(3.0, microtime(true) - $start);
+
+        self::assertCount(200000, $calendar->VEVENT->ATTENDEE['X']->getParts());
+    }
 }

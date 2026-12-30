@@ -610,6 +610,12 @@ EOF;
             'X-A;P=a,"b"c,d:v',
             'X-A;P;Q=a:v',
             'X-A;P;P=a;P:v',
+            'X-A;P=a,b;P=a,b:v',
+            'X-A;P=a;P=a,b:v',
+            'X-A;P=a;P=b,a;P=a:v',
+            'X-A;P;P=a,a:v',
+            'X-A;P=,;P=:v',
+            'X-A;P=a^n,"b^^",c:v',
         ];
 
         return array_combine($lines, array_map(fn ($line) => [$line], $lines));

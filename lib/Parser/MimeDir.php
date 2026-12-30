@@ -640,6 +640,7 @@ class MimeDir extends Parser
             $parameters[$name] ??= null;
 
             // (=|,)(?P<paramValue> [^";:,]* | "[^"]+" ) (?=[;:,])
+            $values = [];
             $separator = '=';
             while ($separator === ($line[$pos] ?? '')) {
                 ++$pos;
@@ -659,8 +660,31 @@ class MimeDir extends Parser
                 if (';' !== $next && ':' !== $next && ',' !== $next) {
                     return null;
                 }
-                self::addParameterValue($parameters, $name, $this->unescapeParam($value), '=' === $separator);
+                // unescapeParam() is only called for a value it changes: a
+                // list may have many values.
+                if (false !== strpbrk($value, "^\r")) {
+                    $value = $this->unescapeParam($value);
+                }
+                if (',' !== $next && '=' === $separator) {
+                    // A single value, as most parameters have.
+                    if (null === $parameters[$name]) {
+                        $parameters[$name] = $value;
+                    } else {
+                        self::addParameterValue($parameters, $name, $value, true);
+                    }
+                    break;
+                }
+                $values[] = $value;
                 $separator = ',';
+            }
+            if ([] !== $values && null === $parameters[$name]) {
+                $parameters[$name] = $values;
+                continue;
+            }
+            // The values of a repeated parameter are added in place: copying
+            // its list each time is quadratic.
+            foreach ($values as $index => $value) {
+                self::addParameterValue($parameters, $name, $value, 0 === $index);
             }
         }
 
