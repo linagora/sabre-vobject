@@ -781,7 +781,10 @@ ICS;
             (new Broker())->processMessage($message, $stored);
             self::fail('The '.$method.' with an ORGANIZER that is not its sender was accepted.');
         } catch (ITipException $e) {
-            self::assertSame('The ORGANIZER of the '.$method.' is not its sender.', $e->getMessage());
+            self::assertSame(
+                str_contains($organizers, 'BEGIN:') ? 'The message has a component with the name of a property.' : 'The ORGANIZER of the '.$method.' is not its sender.',
+                $e->getMessage()
+            );
         }
 
         self::assertSame($before, $stored->serialize());
