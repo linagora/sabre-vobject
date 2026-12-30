@@ -57,15 +57,15 @@ class ICalendar implements SplitterInterface
 
             // Get all timezones
             if ('VTIMEZONE' === $component->name) {
-                $this->vtimezones[(string) $component->TZID] = $component;
+                $this->vtimezones[(string) $component->firstProperty('TZID')] = $component;
                 continue;
             }
 
             // Get component UID for recurring Events search
-            if (!$component->UID) {
+            if (!$component->firstProperty('UID')) {
                 $component->UID = sha1(microtime()).'-vobjectimport';
             }
-            $uid = (string) $component->UID;
+            $uid = VCalendar::uidOf($component);
 
             // Take care of recurring events
             if (!array_key_exists($uid, $this->objects)) {

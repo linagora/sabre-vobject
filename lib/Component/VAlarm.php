@@ -53,6 +53,9 @@ class VAlarm extends VObject\Component
                     $effectiveTrigger = self::getAnchor($parentComponent, $endProp);
                 } elseif (isset($parentComponent->DURATION)) {
                     $effectiveTrigger = self::getAnchor($parentComponent, 'DTSTART');
+                    if (!$parentComponent->DURATION instanceof VObject\Property) {
+                        throw new InvalidDataException('The DURATION of the parent of a VALARM must be a duration');
+                    }
                     $duration = VObject\DateTimeParser::parseDuration($parentComponent->DURATION);
                     $effectiveTrigger = $effectiveTrigger->add($duration);
                 } else {
@@ -98,8 +101,12 @@ class VAlarm extends VObject\Component
         $effectiveTrigger = $this->getEffectiveTriggerTime();
 
         if (isset($this->DURATION)) {
+            if (!$this->DURATION instanceof VObject\Property) {
+                throw new InvalidDataException('The DURATION of a VALARM must be a duration');
+            }
             $duration = VObject\DateTimeParser::parseDuration($this->DURATION);
-            $repeat = isset($this->REPEAT) ? max(0, (int) (string) $this->REPEAT) : 1;
+            $repeat = $this->firstProperty('REPEAT');
+            $repeat = $repeat ? max(0, (int) (string) $repeat) : 1;
             $step = $effectiveTrigger->add($duration)->getTimestamp() - $effectiveTrigger->getTimestamp();
 
             if ($repeat > 0 && $step > 0) {

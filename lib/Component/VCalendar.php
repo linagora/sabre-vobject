@@ -313,7 +313,7 @@ class VCalendar extends VObject\Document
                 continue;
             }
             if (isset($vevent->{'RECURRENCE-ID'}) || isset($vevent->RRULE) || isset($vevent->RDATE)) {
-                $recurringUids[(string) $vevent->UID] = true;
+                $recurringUids[self::uidOf($vevent)] = true;
             }
         }
         unset($recurringUids['']);
@@ -326,9 +326,9 @@ class VCalendar extends VObject\Document
             } elseif ($child instanceof Component && 'VTIMEZONE' !== $child->name) {
                 // We're also stripping all VTIMEZONE objects because we're
                 // converting everything to UTC.
-                if ('VEVENT' === $child->name && (isset($child->{'RECURRENCE-ID'}) || isset($child->RRULE) || isset($child->RDATE) || isset($recurringUids[(string) $child->UID]))) {
+                if ('VEVENT' === $child->name && (isset($child->{'RECURRENCE-ID'}) || isset($child->RRULE) || isset($child->RDATE) || isset($recurringUids[self::uidOf($child)]))) {
                     // Handle these a bit later.
-                    $uid = (string) $child->UID;
+                    $uid = self::uidOf($child);
                     if ('' === $uid) {
                         throw new InvalidDataException('Every VEVENT object must have a UID property');
                     }
@@ -621,7 +621,7 @@ class VCalendar extends VObject\Document
                 }
                 $componentTypes[] = $child->name;
 
-                $uid = (string) $child->UID;
+                $uid = self::uidOf($child);
                 if (isset($child->UID) && '' === $uid) {
                     // RFC 5545 3.8.4.7: the UID is a globally unique
                     // identifier; recurrence expansion relies on it.
@@ -700,12 +700,20 @@ class VCalendar extends VObject\Document
     public function getByUID($uid): array
     {
         return array_filter($this->getComponents(), function ($item) use ($uid) {
-            if (!$itemUid = $item->select('UID')) {
-                return false;
-            }
-            $itemUid = current($itemUid)->getValue();
+            $itemUid = $item->firstProperty('UID');
 
-            return $uid === $itemUid;
+            return $itemUid && $uid === $itemUid->getValue();
         });
+    }
+
+    /**
+     * The UID of a component, '' without one. A component named UID, which
+     * the parser accepts, is not one.
+     *
+     * @internal
+     */
+    public static function uidOf(Component $component): string
+    {
+        return (string) $component->firstProperty('UID');
     }
 }
