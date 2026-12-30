@@ -290,7 +290,7 @@ abstract class Property extends Node implements \Stringable
             $parts = new \stdClass();
             foreach ((array) $value as $key => $part) {
                 if (null !== $part) {
-                    $parts->$key = self::jsonWithoutNulls($part);
+                    $parts->{$key} = self::jsonWithoutNulls($part);
                 }
             }
 

@@ -141,7 +141,7 @@ class Component extends Node
             // the document when its TZID or observances change.
             $newNode->parent = $this;
         } else {
-            throw new \InvalidArgumentException('The first argument must either be a \\Sabre\\VObject\\Node or a string');
+            throw new \InvalidArgumentException('The first argument must either be a \\'.Node::class.' or a string');
         }
 
         /** @var Component|Property|Parameter $newNode */
