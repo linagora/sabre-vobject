@@ -1139,7 +1139,7 @@ ICS);
             foreach ($expanded->VEVENT as $vevent) {
                 self::assertSame('20260101T000000Z', (string) $vevent->DTSTAMP);
                 foreach (['DTSTART', 'DTEND', 'RECURRENCE-ID'] as $name) {
-                    $lines[] = rtrim($vevent->$name->serialize());
+                    $lines[] = rtrim($vevent->{$name}->serialize());
                 }
             }
             self::assertSame($expected, $lines, $tzid);
