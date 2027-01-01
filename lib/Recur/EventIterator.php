@@ -47,6 +47,7 @@ use Sabre\VObject\TimeZoneUtil;
  *     * BYWEEKNO
  *     * BYMONTHDAY (only if BYMONTH is also set)
  *     * BYDAY (only if BYMONTH is also set)
+ *     * BYSETPOS (only if BYMONTH, BYWEEKNO or BYYEARDAY is also set)
  *
  * Anything beyond this is 'undefined', which means that it may get ignored, or
  * you may get unexpected results. The effect is that in some applications the

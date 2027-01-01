@@ -85,6 +85,13 @@ class RRuleIterator implements \Iterator
                 // DTSTART month is not in BYMONTH, advance to first valid occurrence
                 $this->nextYearly();
                 $this->useFirstOccurrenceOfLocalTime($this->startDate);
+            } elseif ($this->selectsInTheYear()) {
+                // The set BYSETPOS selects from is the one of the whole year.
+                $year = (int) $this->currentDate->format('Y');
+                if (!in_array($this->dayOfYear($year), $this->yearlySetPosDays($year), true)) {
+                    $this->nextYearly();
+                    $this->useFirstOccurrenceOfLocalTime($this->startDate);
+                }
             } elseif ($this->byMonthDay || $this->byDay) {
                 // Month is valid, but check if day is valid
                 $currentDay = (int) $this->currentDate->format('j');
@@ -830,10 +837,206 @@ class RRuleIterator implements \Iterator
     }
 
     /**
+     * Returns the year whose weeks hold the current instance: a week 1 can
+     * start in December of the year before, and a last week can end in January
+     * of the year after.
+     */
+    private function weekYear(): int
+    {
+        $year = (int) $this->currentDate->format('Y');
+        if ($this->currentDate >= (clone $this->currentDate)->setDate($year + 1, 1, $this->firstDayOfWeekOne($year + 1))) {
+            return $year + 1;
+        }
+        if ($this->currentDate < (clone $this->currentDate)->setDate($year, 1, $this->firstDayOfWeekOne($year))) {
+            return $year - 1;
+        }
+
+        return $year;
+    }
+
+    private function daysInYear(int $year): int
+    {
+        return 365 + (int) (clone $this->currentDate)->setDate($year, 1, 1)->format('L');
+    }
+
+    /**
+     * Returns the current day, counted from 1 January of a year, which is the
+     * one of the current instance, the one before or the one after: 1 for
+     * that day, 0 for the day before.
+     */
+    private function dayOfYear(int $year): int
+    {
+        $day = (int) $this->currentDate->format('z') + 1;
+
+        return match ((int) $this->currentDate->format('Y') <=> $year) {
+            1 => $day + $this->daysInYear($year),
+            -1 => $day - $this->daysInYear($year - 1),
+            default => $day,
+        };
+    }
+
+    /**
+     * Returns whether BYSETPOS selects from the days of the whole year that
+     * yearlySetPosDays() lists.
+     *
+     * Not when the rule has a part that a yearly rule ignores and that changes
+     * this set: the positions would be those of another set, and could select
+     * nothing at all.
+     */
+    private function selectsInTheYear(): bool
+    {
+        if (!$this->bySetPos || max(count($this->byHour ?? []), count($this->byMinute ?? []), count($this->bySecond ?? [])) > 1) {
+            return false;
+        }
+        if ($this->byMonth) {
+            return !$this->byWeekNo && !$this->byYearDay;
+        }
+
+        return !$this->byMonthDay && (bool) $this->byWeekNo !== (bool) $this->byYearDay;
+    }
+
+    /**
+     * Advances a yearly rule with BYSETPOS, which selects from the instances
+     * of the whole year (RFC 5545 section 3.3.10).
+     */
+    private function nextYearlyBySetPos(): void
+    {
+        $year = !$this->byMonth && $this->byWeekNo ? $this->weekYear() : (int) $this->currentDate->format('Y');
+        $currentDay = $this->dayOfYear($year);
+
+        // As in nextMonthly(): no match in a whole 400-year cycle of candidate
+        // years means no match ever.
+        for ($emptyYears = 0; $emptyYears <= self::GREGORIAN_CYCLE_MONTHS / 12 && $year <= 9999; ++$emptyYears) {
+            foreach ($this->yearlySetPosDays($year) as $day) {
+                if ($day > $currentDay) {
+                    $this->currentDate = $this->currentDate->setDate($year, 1, $day)->modify($this->startTime());
+
+                    return;
+                }
+            }
+            $year += $this->interval;
+            // All the days of a later year come after the current one.
+            $currentDay = \PHP_INT_MIN;
+        }
+
+        $this->currentDate = null;
+    }
+
+    /**
+     * The results of yearlySetPosDays(), by kind of year: the days only depend
+     * on the weekday of 1 January and on the length of the year.
+     *
+     * @var array<string, int[]>
+     */
+    private array $yearlySetPosDays = [];
+
+    /**
+     * Returns the days of a year that BYSETPOS selects, in order, counted from
+     * 1 January (1). The weeks of a year may go out of it: 0 is 31 December
+     * of the year before.
+     *
+     * @return int[]
+     */
+    private function yearlySetPosDays(int $year): array
+    {
+        $kind = (clone $this->currentDate)->setDate($year, 1, 1)->format('wL');
+        if (!isset($this->yearlySetPosDays[$kind])) {
+            if ($this->byMonth) {
+                $days = $this->yearlyDaysByMonth($year);
+            } elseif ($this->byWeekNo) {
+                $days = $this->yearlyDaysByWeekNo($year);
+            } else {
+                $days = $this->yearlyDaysByYearDay($year);
+            }
+            $days = array_unique($days);
+            sort($days, SORT_NUMERIC);
+            $this->yearlySetPosDays[$kind] = $this->filterBySetPos($days);
+        }
+
+        return $this->yearlySetPosDays[$kind];
+    }
+
+    /**
+     * @return int[]
+     */
+    private function yearlyDaysByMonth(int $year): array
+    {
+        $startDay = (int) $this->startDate->format('j');
+        $days = [];
+        foreach ($this->byMonth as $month) {
+            $firstOfMonth = (clone $this->currentDate)->setDate($year, $month, 1);
+            if ($this->byDay || $this->byMonthDay) {
+                $daysOfMonth = $this->daysOfMonth($firstOfMonth);
+            } else {
+                // The day of DTSTART, in the months that have it.
+                $daysOfMonth = checkdate($month, $startDay, $year) ? [$startDay] : [];
+            }
+            $daysBefore = (int) $firstOfMonth->format('z');
+            foreach ($daysOfMonth as $dayOfMonth) {
+                $days[] = $daysBefore + (int) $dayOfMonth;
+            }
+        }
+
+        return $days;
+    }
+
+    /**
+     * @return int[]
+     */
+    private function yearlyDaysByWeekNo(int $year): array
+    {
+        // Without BYDAY, the weekday comes from DTSTART. Days run from 0
+        // (Sunday) to 6.
+        $weekdays = $this->byDay ? $this->getDays() : [(int) $this->startDate->format('w')];
+        $weekOne = $this->firstDayOfWeekOne($year);
+        $weeksInYear = intdiv($this->daysInYear($year) - $weekOne + $this->firstDayOfWeekOne($year + 1), 7);
+
+        $days = [];
+        foreach ($this->byWeekNo as $byWeekNo) {
+            $week = $byWeekNo > 0 ? $byWeekNo : $weeksInYear + 1 + $byWeekNo;
+            if ($week < 1 || $week > $weeksInYear) {
+                continue;
+            }
+            foreach ($weekdays as $weekday) {
+                $days[] = $weekOne + ($week - 1) * 7 + ($weekday - $this->dayMap[$this->weekStart] + 7) % 7;
+            }
+        }
+
+        return $days;
+    }
+
+    /**
+     * @return int[]
+     */
+    private function yearlyDaysByYearDay(int $year): array
+    {
+        $daysInYear = $this->daysInYear($year);
+        $firstWeekday = (int) (clone $this->currentDate)->setDate($year, 1, 1)->format('w');
+        $weekdays = $this->byDay ? $this->getDays() : null;
+
+        $days = [];
+        foreach ($this->byYearDay as $byYearDay) {
+            $day = $byYearDay > 0 ? $byYearDay : $daysInYear + 1 + $byYearDay;
+            if ($day >= 1 && $day <= $daysInYear
+                && (null === $weekdays || in_array(($firstWeekday + $day - 1) % 7, $weekdays, true))) {
+                $days[] = $day;
+            }
+        }
+
+        return $days;
+    }
+
+    /**
      * Does the processing for advancing the iterator for yearly frequency.
      */
     protected function nextYearly(): void
     {
+        if ($this->selectsInTheYear()) {
+            $this->nextYearlyBySetPos();
+
+            return;
+        }
+
         $currentMonth = $this->currentDate->format('n');
         $currentYear = $this->currentDate->format('Y');
         $currentDayOfMonth = $this->currentDate->format('j');
@@ -877,16 +1080,8 @@ class RRuleIterator implements \Iterator
                     $dayOffsets[] = (int) $this->startDate->format('N');
                 }
 
-                // The year of the current instance is the one whose weeks
-                // hold it: a week 1 can start in December of the year
-                // before, and a last week can end in January of the year
-                // after. INTERVAL counts these years.
-                $currentYear = (int) $this->currentDate->format('Y');
-                if ($this->currentDate >= (clone $this->currentDate)->setDate($currentYear + 1, 1, $this->firstDayOfWeekOne($currentYear + 1))) {
-                    ++$currentYear;
-                } elseif ($this->currentDate < (clone $this->currentDate)->setDate($currentYear, 1, $this->firstDayOfWeekOne($currentYear))) {
-                    --$currentYear;
-                }
+                // INTERVAL counts the years whose weeks hold the instances.
+                $currentYear = $this->weekYear();
 
                 while (true) {
                     $checkDates = [];
@@ -1256,8 +1451,17 @@ class RRuleIterator implements \Iterator
      */
     protected function getMonthlyOccurrences(): array
     {
-        $startDate = clone $this->currentDate;
+        return $this->filterBySetPos($this->daysOfMonth($this->currentDate));
+    }
 
+    /**
+     * Returns the days of the month of a date that BYDAY and BYMONTHDAY give,
+     * in order, before BYSETPOS.
+     *
+     * @return array<int|string>
+     */
+    private function daysOfMonth(\DateTimeInterface $startDate): array
+    {
         $byDayResults = [];
         // The days of the month of each weekday, listed once per call.
         $dayHitsByName = [];
@@ -1345,8 +1549,21 @@ class RRuleIterator implements \Iterator
         $result = array_unique($result);
         sort($result, SORT_NUMERIC);
 
-        // The last thing that needs checking is the BYSETPOS. If it's set, it
-        // means only certain items in the set survive the filter.
+        return $result;
+    }
+
+    /**
+     * Returns the items of a sorted set that BYSETPOS selects, in order: all
+     * of them without BYSETPOS.
+     *
+     * @template T of int|string
+     *
+     * @param T[] $result
+     *
+     * @return T[]
+     */
+    private function filterBySetPos(array $result): array
+    {
         if (!$this->bySetPos) {
             return $result;
         }
