@@ -2612,4 +2612,104 @@ class RRuleIteratorTest extends TestCase
             'America/Godthab',
         );
     }
+
+    #[DataProvider('yearlyBySetPosProvider')]
+    public function testYearlyBySetPosSelectsInTheWholeYear(string $rule, string $start, array $expected, string $tz = 'UTC'): void
+    {
+        $this->parse($rule, $start, $expected, null, $tz);
+    }
+
+    public static function yearlyBySetPosProvider(): array
+    {
+        return [
+            '20 January and 20 November, the second of each year' => [
+                'FREQ=YEARLY;BYMONTH=1,11;BYSETPOS=2',
+                '2026-11-20 00:00:00',
+                ['2026-11-20 00:00:00', '2027-11-20 00:00:00', '2028-11-20 00:00:00'],
+            ],
+            'COUNT only counts the selected ones' => [
+                'FREQ=YEARLY;BYMONTH=1,11;BYSETPOS=2;COUNT=2',
+                '2026-11-20 00:00:00',
+                ['2026-11-20 00:00:00', '2027-11-20 00:00:00'],
+            ],
+            'DTSTART is not selected' => [
+                'FREQ=YEARLY;INTERVAL=2;BYMONTH=1,11;BYSETPOS=-1',
+                '2026-01-20 00:00:00',
+                ['2026-11-20 00:00:00', '2028-11-20 00:00:00', '2030-11-20 00:00:00'],
+            ],
+            'a month without the day of DTSTART is not in the set' => [
+                'FREQ=YEARLY;BYMONTH=1,2,3;BYSETPOS=2',
+                '2026-03-30 00:00:00',
+                ['2026-03-30 00:00:00', '2027-03-30 00:00:00'],
+            ],
+            'Mondays of January and November, the first of each year' => [
+                'FREQ=YEARLY;BYMONTH=1,11;BYDAY=MO;BYSETPOS=1',
+                '2026-01-05 00:00:00',
+                ['2026-01-05 00:00:00', '2027-01-04 00:00:00', '2028-01-03 00:00:00'],
+            ],
+            'BYMONTHDAY, first and last of each year' => [
+                'FREQ=YEARLY;BYMONTH=11,1;BYMONTHDAY=-1,15;BYSETPOS=-1,1',
+                '2026-01-15 00:00:00',
+                ['2026-01-15 00:00:00', '2026-11-30 00:00:00', '2027-01-15 00:00:00', '2027-11-30 00:00:00'],
+            ],
+            'BYWEEKNO, across the start of a year' => [
+                'FREQ=YEARLY;BYWEEKNO=1,20;BYDAY=MO,TU;BYSETPOS=1',
+                '2024-01-01 00:00:00',
+                ['2024-01-01 00:00:00', '2024-12-30 00:00:00', '2025-12-29 00:00:00', '2027-01-04 00:00:00'],
+            ],
+            'BYYEARDAY' => [
+                'FREQ=YEARLY;BYYEARDAY=1,100,-1;BYSETPOS=2',
+                '2026-04-10 00:00:00',
+                ['2026-04-10 00:00:00', '2027-04-10 00:00:00', '2028-04-09 00:00:00'],
+            ],
+            'the time of DTSTART comes back after the day without it' => [
+                'FREQ=YEARLY;BYMONTH=3,11;BYMONTHDAY=29;BYSETPOS=1',
+                '2025-03-29 02:30:00',
+                ['2025-03-29 02:30:00', '2026-03-29 03:30:00', '2027-03-29 02:30:00'],
+                'Europe/Paris',
+            ],
+        ];
+    }
+
+    #[DataProvider('yearlyBySetPosWithIgnoredPartProvider')]
+    public function testYearlyBySetPosWithAnIgnoredPartKeepsItsInstances(string $rule, string $start, array $expected): void
+    {
+        $this->parse($rule, $start, $expected);
+    }
+
+    public static function yearlyBySetPosWithIgnoredPartProvider(): array
+    {
+        // A yearly rule ignores these parts, without which the set is not the
+        // one that BYSETPOS counts in.
+        return [
+            'BYHOUR' => [
+                'FREQ=YEARLY;BYMONTH=3;BYHOUR=9,17;BYSETPOS=2',
+                '2025-03-10 17:00:00',
+                ['2025-03-10 17:00:00', '2026-03-10 17:00:00'],
+            ],
+            'BYYEARDAY with BYMONTH' => [
+                'FREQ=YEARLY;BYMONTH=1;BYYEARDAY=1,2,3;BYSETPOS=2',
+                '2025-01-02 00:00:00',
+                ['2025-01-02 00:00:00', '2026-01-02 00:00:00'],
+            ],
+        ];
+    }
+
+    public function testYearlyBySetPosListsTheDaysOfEachKindOfYearOnce(): void
+    {
+        $it = new RRuleIterator(
+            'FREQ=YEARLY;BYMONTH=1,2,3,4,5,6,7,8,9,10,11,12;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYSETPOS=1;COUNT=7900',
+            new \DateTimeImmutable('2000-01-01 10:00:00')
+        );
+        $start = microtime(true);
+        $it->fastForward(new \DateTimeImmutable('9000-01-01 00:00:00'));
+        self::assertLessThan(3.0, microtime(true) - $start);
+        self::assertSame('9000-01-01', $it->current()->format('Y-m-d'));
+    }
+
+    public function testYearlyBySetPosWithoutInstanceEnds(): void
+    {
+        $it = new RRuleIterator('FREQ=YEARLY;BYMONTH=1,11;BYSETPOS=3', new \DateTimeImmutable('2026-01-20 00:00:00'));
+        self::assertFalse($it->valid());
+    }
 }
