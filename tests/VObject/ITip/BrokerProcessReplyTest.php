@@ -811,6 +811,7 @@ ICS;
         return [
             'quoted-printable REQUEST-STATUS' => ["ATTENDEE;PARTSTAT=ACCEPTED:mailto:a@example.com\r\nREQUEST-STATUS;ENCODING=QUOTED-PRINTABLE:2=FF0;Success\r\n", 'ACCEPTED'],
             'raw REQUEST-STATUS' => ["ATTENDEE;PARTSTAT=ACCEPTED:mailto:a@example.com\r\nREQUEST-STATUS:2\xFF0;Success\r\n", 'ACCEPTED'],
+            'component named REQUEST-STATUS' => ["ATTENDEE;PARTSTAT=ACCEPTED:mailto:a@example.com\r\nBEGIN:REQUEST-STATUS\r\nEND:REQUEST-STATUS\r\n", 'ACCEPTED'],
             'raw PARTSTAT' => ["ATTENDEE;PARTSTAT=ACC\xFFEPTED:mailto:a@example.com\r\n", 'NEEDS-ACTION'],
             'PARTSTAT that is not a token' => ["ATTENDEE;PARTSTAT=\"ACCEPTED\$x\":mailto:a@example.com\r\n", 'NEEDS-ACTION'],
         ];

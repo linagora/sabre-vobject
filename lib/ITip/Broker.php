@@ -635,8 +635,8 @@ class Broker
                 'recurIdDateTime' => $recurIdDateTime,
                 'sequence' => self::sequence($vevent) ?? $itipMessage->sequence,
             ];
-            if (isset($vevent->{'REQUEST-STATUS'})) {
-                [$statusCode] = explode(';', (string) $vevent->{'REQUEST-STATUS'}->getValue());
+            if ($status = $vevent->firstProperty('REQUEST-STATUS')) {
+                [$statusCode] = explode(';', (string) $status->getValue());
                 if (preg_match('/^[0-9]+(\.[0-9]+){1,2}\z/', $statusCode)) {
                     $requestStatus = $statusCode;
                 }
