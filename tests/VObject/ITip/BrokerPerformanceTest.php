@@ -2,13 +2,14 @@
 
 namespace Sabre\VObject\ITip;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Medium;
 use PHPUnit\Framework\TestCase;
 use Sabre\VObject\Reader;
 
 /**
  * Inputs large enough to tell linear from quadratic work on the EXDATE lists
- * of an event.
+ * and the overrides of an event.
  */
 #[Medium]
 class BrokerPerformanceTest extends TestCase
@@ -81,5 +82,44 @@ class BrokerPerformanceTest extends TestCase
         $declined = $messages[0]->message->select('VEVENT');
         self::assertCount(1, $declined);
         self::assertSame(gmdate('Ymd\THis\Z', 1767261600 + 50001 * 86400), (string) reset($declined)->{'RECURRENCE-ID'});
+    }
+
+    #[DataProvider('cancelProvider')]
+    public function testCancelOfManyOverridesInLinearTime(string $master, int $firstCancelled): void
+    {
+        $stored = $master;
+        $cancelled = $master;
+        for ($i = 1; $i <= 3000; ++$i) {
+            $stored .= self::override($i);
+            $cancelled .= self::override($firstCancelled + $i);
+        }
+        $calendar = Reader::read(self::calendar($stored));
+
+        $message = new Message();
+        $message->uid = 'x';
+        $message->component = 'VEVENT';
+        $message->method = 'CANCEL';
+        $message->sender = 'mailto:organizer@example.org';
+        $message->recipient = 'mailto:attendee@example.org';
+        $message->message = Reader::read(self::calendar($cancelled));
+
+        $start = microtime(true);
+        $result = (new Broker())->processMessage($message, $calendar);
+        self::assertLessThan(3.0, microtime(true) - $start);
+
+        foreach ($result->select('VEVENT') as $vevent) {
+            self::assertSame('CANCELLED', (string) $vevent->STATUS);
+        }
+    }
+
+    public static function cancelProvider(): array
+    {
+        $master = self::event("RRULE:FREQ=DAILY\r\n");
+
+        return [
+            'whole event, same overrides' => [$master, 0],
+            'whole event, other overrides' => [$master, 3000],
+            'overrides without a master' => ['', 0],
+        ];
     }
 }
