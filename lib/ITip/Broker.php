@@ -472,13 +472,17 @@ class Broker
             $this->assertSenderOrganizesExistingObject($itipMessage, $existingObject);
             $this->assertNotOlderThanExistingObject($itipMessage, $existingObject);
 
-            $sent = self::lastDtStamp(self::events($itipMessage->message));
+            $receivedEvents = self::events($itipMessage->message);
+            $sent = self::lastDtStamp($receivedEvents);
+            // Read once: a CANCEL may be about many instances.
+            $receivedSequences = self::sequencesByInstance($receivedEvents);
+            $lastSequence = self::lastSequence($receivedEvents);
             $instancesToCancel = [];
 
             $cancelWholeEvent = false;
 
             // Finding all the instances that are cancelled.
-            foreach (self::events($itipMessage->message) as $vevent) {
+            foreach ($receivedEvents as $vevent) {
                 if (isset($vevent->{'RECURRENCE-ID'})) {
                     $recurdate = self::recurrenceId($vevent);
                     $recurIdTimestamp = $recurdate->getTimeStamp();
@@ -516,7 +520,7 @@ class Broker
             }
             foreach ($cancelledEvents as $vevent) {
                 $vevent->STATUS = 'CANCELLED';
-                self::recordCancel($vevent, $itipMessage, $sent);
+                self::recordCancel($vevent, $receivedSequences, $lastSequence, $sent);
             }
 
             // Without a master, the cancelled instances were marked above and
@@ -560,7 +564,7 @@ class Broker
                     $exDates[] = $instance;
                 }
 
-                self::recordCancel($masterObject, $itipMessage, $sent);
+                self::recordCancel($masterObject, $receivedSequences, $lastSequence, $sent);
                 $masterObject->remove('EXDATE');
 
                 $masterObject->add('EXDATE', array_values($exDates), $masterObject->DTSTART->hasTime() ? [] : ['VALUE' => 'DATE']);
@@ -1807,17 +1811,14 @@ class Broker
      *
      * The SEQUENCE is the one that check reads, not Message::$sequence: the
      * same CANCEL sent again would otherwise be older than itself.
+     *
+     * @param array<int|string, int> $receivedSequences the SEQUENCE of each instance of the CANCEL
+     * @param int                    $lastSequence      the highest SEQUENCE of the CANCEL, for an event it does not name
      */
-    private static function recordCancel(Component $vevent, Message $itipMessage, ?string $sent): void
+    private static function recordCancel(Component $vevent, array $receivedSequences, int $lastSequence, ?string $sent): void
     {
-        $received = self::events($itipMessage->message);
-        $sameEvent = self::eventsByInstance($received)[self::instanceKey($vevent)] ?? null;
-        // Without one, the default sequence 0.
-        $sequences = array_map(
-            static fn (Component $change) => self::sequence($change) ?? 0,
-            null === $sameEvent ? $received : [$sameEvent]
-        );
-        $vevent->SEQUENCE = max(0, self::sequence($vevent) ?? 0, ...$sequences);
+        $sequence = $receivedSequences[self::instanceKey($vevent)] ?? $lastSequence;
+        $vevent->SEQUENCE = max(0, self::sequence($vevent) ?? 0, $sequence);
         if (null !== $sent && $sent > self::storedDtStamp($vevent)) {
             self::setDtStamp($vevent, $sent);
         }
@@ -1852,6 +1853,29 @@ class Broker
         }
 
         return $byInstance;
+    }
+
+    /**
+     * The SEQUENCE of the first event of each instance, 0 (the default)
+     * without one.
+     *
+     * @param Component[] $events
+     *
+     * @return array<int|string, int>
+     */
+    private static function sequencesByInstance(array $events): array
+    {
+        return array_map(static fn (Component $vevent): int => self::sequence($vevent) ?? 0, self::eventsByInstance($events));
+    }
+
+    /**
+     * The highest SEQUENCE of a list of events, 0 (the default) without one.
+     *
+     * @param Component[] $events
+     */
+    private static function lastSequence(array $events): int
+    {
+        return array_reduce($events, static fn (int $last, Component $vevent): int => max($last, self::sequence($vevent) ?? 0), 0);
     }
 
     /**
